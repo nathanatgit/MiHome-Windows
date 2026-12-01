@@ -7,18 +7,23 @@ service 为鸭子类型（MijiaService 或 FakeService）。
 开关不做乐观更新：点电源键后该卡片转圈，云端返回后才改状态；点卡片其余部分弹出详情。
 """
 
-from PySide6.QtCore import QTimer, Qt
+import time
+
+from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
+    QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
-from app.touch import i18n, store
+from app.touch import i18n, sheet, store, weather
 from app.touch.cards import SIZES, CardPainter, build_quick, power_hit
 from app.touch.i18n import tr
+from app.touch.brightness import Brightness
 from app.touch.grid import CardGrid, touch_scroll
+from app.touch.idle import IdleCover
+from app.touch.indoor import IndoorReader
 from app.touch.qr import render_qr
 from app.touch.sheet import Overlay, open_detail, open_sort
 from app.touch.theme import DARK, LIGHT, stylesheet
@@ -29,6 +34,11 @@ LIST_REFRESH_MS = 300_000   # 设备列表 + 场景
 STATE_CHUNK = 8             # 小块提交，用户操作可在块间插队
 
 PAGE_LOGIN, PAGE_DEVICES, PAGE_SCENES = 0, 1, 2
+
+# 这些事件算「用户在操作」，会重置待机计时
+_INPUT_EVENTS = {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseMove,
+                 QEvent.Type.KeyPress, QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.Wheel}
+WEATHER_REFRESH_S = 1800   # 待机屏显示期间，天气多久刷新一次
 
 
 def _strip(height: int):
@@ -63,6 +73,17 @@ class TouchWindow(QMainWindow):
         self._svc = service
         self._use_cache = use_cache
         self._jobs = JobExecutor(self)
+        self._net = JobExecutor(self)   # 联网取天气走单独的队列，不挡住米家云端操作
+        self._brightness = None         # 只在用户开启「待机变暗」时才创建（会启动一个常驻 PowerShell）
+        self._last_input = time.monotonic()
+        self._weather = self._indoor = None
+        self._weather_at = 0.0
+        self._weather_busy = self._indoor_busy = False
+        self._indoor_reader = IndoorReader(service)
+        self._fetch_weather = weather.fetch_weather   # 测试时可替换成不联网的版本
+        self._fetch_place = weather.fetch_place
+        self._fetch_ip = weather.fetch_ip_location
+        self._locations = None        # 候选位置 [(纬度, 经度, 名称)]；None = 还没查过
         self._state_loading = False
         self._room_key = ""
         self._in_main = False
@@ -90,6 +111,8 @@ class TouchWindow(QMainWindow):
         self.btn_sort = QPushButton()
         self.btn_sort.clicked.connect(lambda: open_sort(self.overlay, self.settings, self._sort_changed))
         self.btn_theme = QPushButton()
+        self.btn_settings = QPushButton()
+        self.btn_settings.clicked.connect(self.open_settings)
         self.btn_theme.clicked.connect(self.toggle_dark)
         self.btn_refresh = QPushButton()
         self.btn_refresh.clicked.connect(self.refresh)
@@ -101,7 +124,7 @@ class TouchWindow(QMainWindow):
         self.btn_lang.clicked.connect(self.toggle_lang)
         bar.addWidget(self.home_label)
         bar.addStretch(1)
-        self._bar_buttons = (self.btn_sort, self.btn_theme, self.btn_refresh)
+        self._bar_buttons = (self.btn_sort, self.btn_theme, self.btn_refresh, self.btn_settings)
         for b in (*self._bar_buttons, self.btn_full, self.btn_quit, self.btn_lang):
             bar.addWidget(b)
         col.addLayout(bar)
@@ -170,6 +193,9 @@ class TouchWindow(QMainWindow):
         self.overlay = Overlay(root)
         self.overlay.setGeometry(root.rect())
         self._root = root
+        self.cover = IdleCover(self)
+        self.cover.dismissed.connect(self._cover_dismiss)
+        self.cover.pages_changed.connect(self._cover_pages)
         self._apply_theme()
         self._retranslate()
         self._set_chrome(False)
@@ -188,9 +214,244 @@ class TouchWindow(QMainWindow):
         self._anim = QTimer(self, interval=80)
         self._anim.timeout.connect(self._anim_tick)
 
+        # 待机屏：全局输入事件重置计时，每 5 秒检查一次是否该显示
+        QApplication.instance().installEventFilter(self)
+        self._idle_timer = QTimer(self, interval=5000)
+        self._idle_timer.timeout.connect(self._idle_check)
+        self._idle_timer.start()
+        self._cover_timer = QTimer(self, interval=60_000)   # 待机屏显示期间刷新室内读数 / 天气
+        self._cover_timer.timeout.connect(self._cover_tick)
+        self._reopen_timer = QTimer(self, singleShot=True, interval=400)
+        self._reopen_timer.timeout.connect(self._reopen_settings)
+        if self.settings["dim_restore"] is not None:    # 上次在调暗期间退出（崩溃），先把亮度还原
+            self._bright().restore(self.settings["dim_restore"])
+        elif self.settings["idle_timeout"] and self.settings["idle_dim"]:
+            self._bright().probe()                       # 预热后端，第一次变暗就不用等
+
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
+        if self.cover.isVisible():
+            self.cover.setGeometry(self.rect())
         self.overlay.setGeometry(self._root.rect())
+
+    # ---------- 待机屏 ----------
+
+    def eventFilter(self, obj, ev) -> bool:
+        if ev.type() in _INPUT_EVENTS:
+            self._last_input = time.monotonic()
+        return False
+
+    def _idle_check(self) -> None:
+        t = self.settings["idle_timeout"]
+        if t and self._in_main and not self.cover.isVisible() and time.monotonic() - self._last_input >= t:
+            self.show_cover()
+
+    def show_cover(self) -> None:
+        self.overlay.hide()
+        c = self.cover
+        c.left, c.right = self.settings["idle_left"], self.settings["idle_right"]
+        c.set_data(show_outdoor=self.settings["outdoor_weather"], weather=self._weather,
+                   weather_note="", indoor=self._indoor)
+        c.start()
+        self._cover_tick(first=True)
+        self._cover_timer.start()
+        if self.settings["idle_dim"]:
+            self._bright().dim(self.settings["idle_dim_level"])
+
+    def _cover_dismiss(self) -> None:
+        self.cover.stop()
+        self._cover_timer.stop()
+        if self._brightness is not None:
+            self._brightness.restore()
+        self._last_input = time.monotonic()
+        self.refresh()
+
+    def _cover_pages(self, left: int, right: int) -> None:
+        self.settings["idle_left"], self.settings["idle_right"] = left, right
+        store.save_settings(self.settings)
+
+    def _cover_tick(self, first: bool = False) -> None:
+        self._indoor_refresh()
+        if first or time.monotonic() - self._weather_at > WEATHER_REFRESH_S:
+            self._weather_refresh()
+
+    def _indoor_refresh(self) -> None:
+        if self._indoor_busy:
+            return
+        self._indoor_busy = True
+
+        def ok(v):
+            self._indoor_busy = False
+            self._indoor = v
+            self.cover.set_data(indoor=v)
+
+        self._jobs.submit(lambda: self._indoor_reader.read(self.all_devices), ok,
+                          lambda _e: setattr(self, "_indoor_busy", False), priority=PRIORITY_IDLE)
+
+    def _load_weather(self, coord) -> None:
+        lat, lon = coord
+        self._net.submit(lambda: self._fetch_weather(lat, lon), self._weather_ok, self._weather_failed)
+
+    def _weather_ok(self, w) -> None:
+        self._weather_busy = False
+        self._weather, self._weather_at = w, time.monotonic()
+        self.cover.set_data(weather=w, weather_note="")
+        self._apply_place()
+
+    def _weather_failed(self, _exc) -> None:
+        self._weather_busy = False
+        self.cover.set_data(weather_note=tr("天气不可用"))   # 之前已有天气数据时仍显示旧的
+
+    # ---------- 亮度 ----------
+
+    def _bright(self) -> Brightness:
+        if self._brightness is None:
+            self._brightness = Brightness(on_saved=self._dim_saved)
+        return self._brightness
+
+    def _dim_saved(self, value) -> None:
+        """在亮度线程里调用：把调暗前的亮度记下来（None 表示已恢复），崩溃后下次启动据此还原。"""
+        self.settings["dim_restore"] = value
+        store.save_settings(self.settings)
+
+    def _check_dim(self, tries: int = 3) -> None:
+        b = self._brightness
+        if b is None or b.available:
+            return
+        if b.available is None and tries > 1:        # 常驻 PowerShell 还在启动
+            QTimer.singleShot(4000, lambda: self._check_dim(tries - 1))
+            return
+        self.settings["idle_dim"] = False             # 探测完确认不支持：关掉这个选项
+        store.save_settings(self.settings)
+        self.status.setText(tr("此设备不支持亮度调节"))
+        if self.overlay.isVisible():
+            self.open_settings()
+
+    def _coord_key(self, coord) -> str:
+        return f"{round(coord[0], 2)},{round(coord[1], 2)}"
+
+    def _weather_refresh(self) -> None:
+        self.cover.set_data(show_outdoor=self.settings["outdoor_weather"])
+        if not self.settings["outdoor_weather"] or self._weather_busy:
+            return
+        self._weather_busy = True
+        coord = self.settings["coord"]
+        if coord is not None:
+            self._load_weather(coord)
+            return
+        src = self.settings["weather_source"]
+        picked = self._parse_source(src)
+        if src == "ip":
+            self.cover.set_data(weather_note=tr("正在获取天气…"))
+            self._locate_by_ip()
+        elif picked is not None:                 # 用户选定的某个候选位置：坐标就存在设置里，不用再查云端
+            self._use_coord(picked)
+        else:                                    # 自动：取候选里的第一个（排序与云端返回顺序无关），没有就退到网络定位
+            self.cover.set_data(weather_note=tr("正在获取天气…"))
+            self._jobs.submit(self._svc.device_locations, self._got_auto, lambda _e: self._locate_by_ip(),
+                              priority=PRIORITY_IDLE)
+
+    @staticmethod
+    def _parse_source(src) -> tuple[float, float] | None:
+        """「纬度,经度」形式的来源 -> 坐标；auto / ip / 旧版本留下的无法识别的值都返回 None（按自动处理）。"""
+        try:
+            lat, lon = (float(x) for x in str(src).split(","))
+        except ValueError:
+            return None
+        return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+    def _locate_by_ip(self) -> None:
+        self._net.submit(self._fetch_ip, self._use_coord, self._weather_failed)
+
+    def _got_auto(self, locs: list) -> None:
+        self._locations = list(locs)
+        if locs:
+            self._use_coord(locs[0][:2])
+        else:
+            self._locate_by_ip()
+
+    def _use_coord(self, c) -> None:
+        self.settings["coord"] = [c[0], c[1]]
+        store.save_settings(self.settings)
+        self._load_weather(c)
+
+    def _apply_place(self) -> None:
+        """当前位置的地名：按坐标和语言缓存在设置里，只在缺失时联网查一次。"""
+        coord = self.settings["coord"]
+        if not coord:
+            return
+        name = self._place_name(coord)
+        if name:
+            self.cover.set_data(place=name)
+        else:
+            self._resolve_place(coord, lambda n: self.cover.set_data(place=n))
+
+    def _place_name(self, coord) -> str:
+        return self.settings["place_names"].get(self._coord_key(coord), {}).get(i18n.lang, "")
+
+    def _resolve_place(self, coord, then=None) -> None:
+        lang, key = i18n.lang, self._coord_key(coord)
+
+        def ok(name):
+            self.settings["place_names"].setdefault(key, {})[lang] = name
+            store.save_settings(self.settings)
+            if then:
+                then(name)
+            self._reopen_settings_soon()
+
+        self._net.submit(lambda: self._fetch_place(coord[0], coord[1], lang), ok, lambda _e: None)
+
+    # ---------- 设置 ----------
+    def open_settings(self) -> None:
+        avail = self._brightness.available if self._brightness is not None else None
+        if self._locations is None:                # 第一次打开：后台查一次候选位置，查到后刷新面板
+            self._locations = []
+            self._jobs.submit(self._svc.device_locations, self._got_candidates, lambda _e: self._got_candidates([]),
+                              priority=PRIORITY_IDLE)
+            locs = None
+        else:
+            locs = self._locations
+        names = {self._coord_key(c): self._place_name(c) for c in (locs or [])}
+        cur = self.settings["coord"]
+        sheet.open_settings(self.overlay, self.settings, self._setting_changed, avail, self.show_cover,
+                            locs, names, self._place_name(cur) if cur else "")
+
+    def _got_candidates(self, locs: list) -> None:
+        self._locations = list(locs)
+        for c in locs:                             # 还没有地名的候选逐个解析（结果会缓存）
+            if not self._place_name(c):
+                self._resolve_place(c)
+        self._reopen_settings_soon()
+
+    def _reopen_settings(self) -> None:
+        if self.overlay.isVisible() and self.overlay.title.text() == tr("设置"):
+            self.open_settings()
+
+    def _reopen_settings_soon(self) -> None:
+        """设置面板还开着时，稍后刷新一次（合并短时间内多个地名返回，避免反复重建）。"""
+        if self.overlay.isVisible() and self.overlay.title.text() == tr("设置"):
+            self._reopen_timer.start()
+
+
+
+    def _setting_changed(self, key: str, value) -> None:
+        self.settings[key] = value
+        store.save_settings(self.settings)
+        if key == "idle_dim":
+            if value:
+                self._bright().probe()
+                QTimer.singleShot(4000, self._check_dim)
+            elif self._brightness is not None:
+                self._brightness.restore()
+        elif key == "weather_source":          # 换了位置来源：清掉当前位置和天气，下次重新取（地名按坐标缓存，不用清）
+            self.settings["coord"] = None
+            store.save_settings(self.settings)
+            self._weather, self._weather_at = None, 0.0
+            self.cover.set_data(place="")
+        elif key == "idle_timeout":
+            self._last_input = time.monotonic()
+            if value and self.settings["idle_dim"]:
+                self._bright().probe()
 
     # ---------- 语言 ----------
 
@@ -201,6 +462,7 @@ class TouchWindow(QMainWindow):
         """按当前语言重设所有界面文字，并让卡片缓存失效重绘。"""
         self.btn_sort.setText(tr("排序"))
         self.btn_refresh.setText(tr("刷新"))
+        self.btn_settings.setText(tr("设置"))
         self.btn_quit.setText(tr("退出"))
         self.btn_full.setText(tr("退出全屏" if self.isFullScreen() else "全屏"))
         self.btn_theme.setText(tr("日间" if self.settings["dark"] else "夜间"))
@@ -252,13 +514,20 @@ class TouchWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         keep_awake(False)
         self._jobs.shutdown()
+        QApplication.instance().removeEventFilter(self)
+        self.cover.stop()
+        self._net.shutdown()
+        if self._brightness is not None:
+            self._brightness.shutdown()   # 若仍处于调暗状态，先把亮度恢复再退出
         super().closeEvent(event)
 
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key.Key_F11:
             self.toggle_fullscreen()
         elif e.key() == Qt.Key.Key_Escape:
-            if self.overlay.isVisible():
+            if self.cover.isVisible():
+                self._cover_dismiss()
+            elif self.overlay.isVisible():
                 self.overlay.hide()
             elif self.isFullScreen():
                 self.set_fullscreen(False)

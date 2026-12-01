@@ -5,12 +5,17 @@ import os
 import time
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# 离屏平台默认没有系统字体，文字会变成「方框」、宽度严重失真；指向 Windows 字体目录，让文字度量与真机一致
+_FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+if os.path.isdir(_FONTS):
+    os.environ.setdefault("QT_QPA_FONTDIR", _FONTS)
 
 from tests._isolate import isolate
 
 isolate()
 
 from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSlider
 
@@ -310,6 +315,540 @@ check(not w.btn_quit.isHidden(), "全屏下显示退出按钮")
 w.set_fullscreen(False)
 app.processEvents()
 check(not w.isFullScreen() and w.btn_quit.isHidden(), "退出全屏后隐藏退出按钮")
+
+# ======================= 待机屏 =======================
+import datetime as _dt
+from types import SimpleNamespace
+
+from app.core.models import DeviceInfo as _DeviceInfo
+from app.touch import lunar, weather as wx
+from app.touch.brightness import Brightness
+from app.touch.idle import LEFT_PAGES, RIGHT_PAGES, IdleCover
+from app.touch.indoor import Indoor, IndoorReader
+
+
+class FakeBackend:
+    """假亮度后端：绝不触碰真实屏幕。level 是「设置值」（真实亮度百分比），
+    get() 返回的读数 = level × scale（scale≠1 模拟小米平板 2：读数 ≈ 0.32 × 设置值）。"""
+
+    def __init__(self, level, scale=1.0):
+        self.level, self.log, self.closed, self.scale = level, [], False, scale
+
+    def get(self):
+        return None if self.level is None else round(self.level * self.scale)
+
+    def set(self, n):
+        self.level = n
+        self.log.append(n)
+
+    def close(self):
+        self.closed = True
+
+
+# ---- 农历（开发时已用 zhdate / lunardate 对 1900-2100 每一天逐日比对，0 处不一致）----
+check(lunar.lunar_text(_dt.date(2026, 12, 1)) == "十月廿三", "农历：2026-12-01 = 十月廿三")
+check(lunar.lunar_text(_dt.date(2025, 1, 29)) == "正月初一", "农历：2025 春节 = 正月初一")
+check(lunar.lunar_text(_dt.date(2023, 3, 22)) == "闰二月初一", "农历：2023 闰二月")
+check([lunar.day_name(d) for d in (1, 10, 11, 20, 21, 30)] == ["初一", "初十", "十一", "二十", "廿一", "三十"], "农历：日名")
+try:
+    lunar.solar_to_lunar(_dt.date(2101, 1, 1))
+    check(False, "农历：超出范围应抛异常")
+except ValueError:
+    check(True, "农历：超出范围抛 ValueError")
+
+# ---- 空气质量与天气 ----
+check([wx.cn_aqi(x) for x in (0, 35, 75, 115, 150, 250, 350, 500, 900)] == [0, 50, 100, 150, 200, 300, 400, 500, 500],
+      "AQI：中国标准分段端点")
+check(wx.cn_aqi(42) == 59, "AQI：PM2.5=42 → 59")
+check(wx.aqi_level(50) == "优" and wx.aqi_level(59) == "良" and wx.aqi_level(320) == "严重污染" and wx.aqi_level(59, "en") == "Good",
+      "AQI：等级文字（中/英）")
+check(wx.wmo(2)[0] == "partly" and wx.wmo(2)[1] == "局部多云" and wx.wmo(2, "en")[1] == "Partly cloudy", "天气代码：中/英文")
+check(wx.wmo(12345)[0] == "cloud", "天气代码：未知代码不抛错")
+check(wx.round_coord(34.267891) == 34.27 and wx.round_coord(108.9444) == 108.94, "坐标取整到 2 位小数")
+
+calls = []
+
+
+def fake_get(url, params):
+    calls.append((url, dict(params)))
+    if "air-quality" in url:
+        if fake_get.air_fails:
+            raise OSError("boom")
+        return {"current": {"pm2_5": 42.0}}
+    return {"current": {"temperature_2m": 14.2, "weather_code": 2, "is_day": 1},
+            "daily": {"temperature_2m_max": [14.0], "temperature_2m_min": [5.0]}}
+
+
+fake_get.air_fails = False
+wth = wx.fetch_weather(34.267891, 108.944412, get_json=fake_get)
+check(wth.temp == 14.2 and wth.high == 14.0 and wth.low == 5.0 and wth.pm25 == 42.0, "天气解析：温度、高低、PM2.5")
+check(all(c[1]["latitude"] == 34.27 and c[1]["longitude"] == 108.94 for c in calls) and len(calls) == 2,
+      "隐私：发给外部服务的坐标已取整到约 1 公里")
+check(all(set(c[1]) <= {"latitude", "longitude", "timezone", "forecast_days", "current", "daily"} for c in calls),
+      "隐私：请求参数里只有位置与天气字段")
+fake_get.air_fails = True
+check(wx.fetch_weather(1, 2, get_json=fake_get).pm25 is None, "空气质量请求失败不影响天气")
+check(wx.parse_place({"address": {"state": "陕西省", "city_district": "雁塔区", "city": "西安市"}}) == "雁塔区"
+      and wx.parse_place({"address": {"state": "X省"}}) == "X省" and wx.parse_place({}) == "", "地名：优先区县级，缺失时退到更大行政区")
+# 以下是 Nominatim 对中国地址的真实返回形态：区在 city、街道在 suburb
+check(wx.parse_place({"address": {"suburb": "小寨路街道", "city": "雁塔区", "state": "陕西省"}}) == "雁塔区", "地名：中国地址取「区」而不是「街道」")
+check(wx.parse_place({"address": {"suburb": "南京东路街道", "city": "上海市", "state": "上海市"}}) == "上海市", "地名：直辖市没有区时取市")
+
+
+# ---- 地名：BigDataCloud 优先（国内可达），Nominatim 兜底 ----
+check(wx.parse_place_bdc({"locality": "東城區", "city": "北京市"}) == "东城区", "地名：繁体转简体（東城區 → 东城区）")
+check(wx.parse_place_bdc({"locality": "雁塔區", "city": "西安市"}) == "雁塔区" and wx.parse_place_bdc({"locality": "福田区"}) == "福田区",
+      "地名：繁体与简体都能得到简体")
+check(wx.parse_place_bdc({"city": "西安市", "principalSubdivision": "陕西省"}) == "西安市" and wx.parse_place_bdc({}) == "", "地名：没有区县时退到市")
+check(wx.parse_place_bdc({"locality": "Yanta", "city": "Xian"}, "en") == "Yanta", "地名：英文原样")
+seen = []
+
+
+def place_get(url, params):
+    seen.append(url)
+    if "bigdatacloud" in url:
+        if place_get.bdc_fails:
+            raise OSError("blocked")
+        return {"locality": "雁塔區", "city": "西安市"}
+    return {"address": {"suburb": "小寨路街道", "city": "雁塔区"}}
+
+
+place_get.bdc_fails = False
+check(wx.fetch_place(34.2, 108.9, "zh", get_json=place_get) == "雁塔区" and len(seen) == 1, "地名：BigDataCloud 成功就不再请求 Nominatim")
+place_get.bdc_fails = True
+seen.clear()
+check(wx.fetch_place(34.2, 108.9, "zh", get_json=place_get) == "雁塔区" and len(seen) == 2 and "nominatim" in seen[1],
+      "地名：BigDataCloud 失败时退到 Nominatim")
+check(wx.fetch_ip_location(get_json=lambda u, p: {"loc": "30.5,120.25", "city": "x"}) == (30.5, 120.25), "网络定位：解析 ipinfo 的 loc")
+
+# ---- 室内读数 ----
+class SensorSvc:
+    def __init__(self):
+        self.detail_calls = []
+        self.fail = set()
+
+    def device_detail(self, did):
+        self.detail_calls.append(did)
+        props = {"p1": ["temperature", "relative-humidity", "pm2.5-density"], "s1": ["temperature", "humidity"],
+                 "s2": ["temperature", "humidity"], "x1": ["on"]}[did]
+        return SimpleNamespace(props=[SimpleNamespace(name=n, readable=True) for n in props])
+
+    def read_props(self, did, names):
+        if did in self.fail:
+            raise RuntimeError("offline")
+        data = {"p1": {"temperature": 24.0, "relative-humidity": 50, "pm2.5-density": 30},
+                "s1": {"temperature": 22.0, "humidity": 44}, "s2": {"temperature": 26.0, "humidity": 46}}
+        return {n: data[did].get(n) for n in names}
+
+
+def _dev(did, spec, online=True):
+    return _DeviceInfo(did=did, name=did, model="m", home_name="h", room_name="r", online=online,
+                       spec_type=f"urn:miot-spec-v2:device:{spec}:0000A:x:1")
+
+
+ssvc = SensorSvc()
+reader = IndoorReader(ssvc)
+devs = [_dev("p1", "air-purifier"), _dev("s1", "temperature-humidity-sensor"), _dev("s2", "temperature-humidity-sensor"),
+        _dev("x1", "light"), _dev("off", "air-purifier", online=False)]
+ind = reader.read(devs)
+check(ind.temp == 24.0 and ind.humidity == 46.0 and ind.pm25 == 30.0, f"室内：多台设备取中位数（{ind}）")
+check(sorted(ssvc.detail_calls) == ["p1", "s1", "s2"], "室内：只查候选类型的在线设备，灯和离线设备不查")
+reader.read(devs)
+check(sorted(ssvc.detail_calls) == ["p1", "s1", "s2"], "室内：设备规格只查一次（之后复用）")
+ssvc.fail = {"s1"}
+check(reader.read(devs).temp == 25.0, "室内：单台设备读取失败只跳过它")
+check(IndoorReader(SensorSvc()).read([_dev("x1", "light")]).empty, "室内：没有传感器时返回空")
+
+# ---- 亮度控制（假后端）----
+saved = []
+bk = FakeBackend(40)
+br = Brightness(bk, on_saved=saved.append)
+br.probe()
+br.dim(10)
+check(br.wait_idle() and br.available is True and bk.level == 10 and saved == [40], "亮度：调暗到 10%，记下原亮度 40")
+br.dim(10)
+br.wait_idle()
+check(bk.log == [10], "亮度：已在调暗状态时不重复调")
+br.restore()
+check(br.wait_idle() and bk.level == 40 and saved == [40, None], "亮度：恢复到调暗前的 40，并清除记录")
+bk2 = FakeBackend(5)
+br2 = Brightness(bk2)
+br2.dim(10)
+br2.wait_idle()
+check(bk2.log == [] , "亮度：当前已经比目标更暗时不动（不会反而调亮）")
+br3 = Brightness(FakeBackend(None))
+br3.probe()
+br3.wait_idle()
+check(br3.available is False, "亮度：设备不支持时 available=False")
+bk4 = FakeBackend(70)
+br4 = Brightness(bk4)
+br4.restore(55)
+br4.wait_idle()
+check(bk4.level == 55, "亮度：可按给定值恢复（崩溃后启动时还原）")
+bk5 = FakeBackend(60)
+br5 = Brightness(bk5)
+br5.dim(10)
+br5.wait_idle()
+br5.shutdown()
+check(bk5.level == 60 and bk5.closed, "亮度：退出时若仍在调暗，先恢复再关闭后端")
+
+# 读数与设置值刻度不一致的设备（小米平板 2 实测：读数 ≈ 0.32 × 设置值）
+bk6 = FakeBackend(100, scale=0.32)
+br6 = Brightness(bk6)
+br6.dim(10)
+br6.wait_idle()
+check(bk6.level == 10, "亮度（刻度不一致的设备）：调暗到 10")
+br6.restore()
+br6.wait_idle()
+check(bk6.level == 100, f"亮度（刻度不一致的设备）：恢复到 100，而不是把读数 32 当设置值设回去（level={bk6.level}）")
+bk7 = FakeBackend(50, scale=0.32)
+br7 = Brightness(bk7)
+br7.dim(10)
+br7.wait_idle()
+br7.restore()
+br7.wait_idle()
+check(abs(bk7.level - 50) <= 3, f"亮度（刻度不一致的设备）：原来在 50% 也能换算回 50（level={bk7.level}）")
+bk8 = FakeBackend(60, scale=1.0)
+br8 = Brightness(bk8)
+br8.dim(10)
+br8.wait_idle()
+br8.restore()
+br8.wait_idle()
+check(bk8.level == 60 and bk8.log == [10, 60], f"亮度（刻度一致的设备）：直接设回 60，不做多余的 100 校准（{bk8.log}）")
+
+# ---- 待机屏控件：手势 ----
+host = QApplication.activeWindow() or w
+cv = IdleCover(w)
+cv.setGeometry(0, 0, 1000, 500)
+pages_log, dismissed = [], []
+cv.pages_changed.connect(lambda a, b: pages_log.append((a, b)))
+cv.dismissed.connect(lambda: dismissed.append(1))
+cv.start()
+cv._timer.stop()
+
+
+def drag(a, b):
+    QTest.mousePress(cv, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(*a).toPoint())
+    QTest.mouseRelease(cv, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(*b).toPoint())
+
+
+drag((250, 400), (250, 200))
+check(cv.left == 1 and cv.right == 0, "待机屏：在左半屏上滑 → 左页+1，右页不变")
+drag((750, 400), (750, 200))
+check(cv.left == 1 and cv.right == 1, "待机屏：在右半屏上滑 → 右页+1，左页不变")
+drag((250, 200), (250, 400))
+drag((250, 200), (250, 400))
+check(cv.left == len(LEFT_PAGES) - 1, "待机屏：下滑 = 上一页，到头后循环")
+drag((750, 300), (755, 296))
+check(len(dismissed) == 1, "待机屏：轻点退出")
+drag((250, 300), (320, 290))
+check(len(dismissed) == 1 and cv.left == len(LEFT_PAGES) - 1, "待机屏：横向拖动既不翻页也不退出")
+check(pages_log[-1] == (cv.left, cv.right), "待机屏：翻页时发出 pages_changed")
+cv.set_data(weather=wx.Weather(temp=14.2, code=2, high=14, low=5, pm25=42.0), place="示例区",
+            indoor=Indoor(temp=23.6, humidity=46, pm25=18.0))
+cv.now = lambda: _dt.datetime(2026, 12, 1, 15, 8, 42)
+from app.touch import i18n as _i18n
+ok_paint = True
+for lang in ("zh", "en"):
+    _i18n.lang = lang
+    for size in ((1000, 500), (500, 900)):
+        cv.setGeometry(0, 0, *size)
+        for li in range(len(LEFT_PAGES)):
+            for ri in range(len(RIGHT_PAGES)):
+                cv.left, cv.right = li, ri
+                try:
+                    cv.grab()
+                except Exception as exc:  # noqa: BLE001
+                    ok_paint = False
+                    print("paint error", lang, size, li, ri, exc)
+_i18n.lang = "zh"
+check(ok_paint, "待机屏：4×3 种页面组合、中/英文、横/竖屏全部能绘制")
+
+
+def content_span(img, rect, k=1.0):
+    """半屏矩形里非黑色像素的 (最上行, 最下行)，返回逻辑坐标；没有内容返回 None。
+    img 须是 8 位灰度图（逐像素、不漏细线）；k 是设备像素比（grab() 得到物理像素，矩形是逻辑像素）。"""
+    w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+    buf = img.constBits()
+    x0, x1 = max(0, int(rect.left() * k)), min(w, int(rect.right() * k))
+    top = bottom = None
+    for y in range(max(0, int(rect.top() * k)), min(h, int(rect.bottom() * k))):
+        if max(bytes(buf[y * bpl + x0: y * bpl + x1])) > 40:
+            top = y if top is None else top
+            bottom = y
+    return None if top is None else (top / k, bottom / k)
+
+
+worst = (0.0, "")
+for lang in ("zh", "en"):
+    _i18n.lang = lang
+    for size in ((1000, 500), (500, 900)):
+        cv.setGeometry(0, 0, *size)
+        for day in (_dt.datetime(2026, 12, 1, 15, 8, 42), _dt.datetime(2026, 8, 1, 9, 5, 7)):   # 12 月 5 周，8 月 6 周
+            cv.now = lambda d=day: d
+            cv.set_data(weather=wx.Weather(temp=14.2, code=2, high=14, low=5, pm25=42.0), place="示例区",
+                        indoor=Indoor(temp=23.6, humidity=46, pm25=18.0))
+            for li in range(len(LEFT_PAGES)):
+                for ri in range(len(RIGHT_PAGES)):
+                    cv.left, cv.right = li, ri
+                    pm = cv.grab()
+                    img = pm.toImage().convertToFormat(QImage.Format.Format_Grayscale8)
+                    for name, rect in zip(("左", "右"), cv._panes()):
+                        span = content_span(img, rect.adjusted(0, 0, -14, -10), pm.devicePixelRatio())   # 排除页码小圆点那一条边
+                        if span is None:
+                            continue
+                        off = abs((span[0] + span[1]) / 2 - rect.center().y()) / rect.height()
+                        if off > worst[0]:
+                            worst = (off, f"{lang} {size} {day:%m-%d} 左页={LEFT_PAGES[li]} 右页={RIGHT_PAGES[ri]} {name}半屏")
+check(worst[0] <= 0.03, f"待机屏：所有页面的内容（字形墨迹）都垂直居中（最大偏离半屏高度的 {worst[0] * 100:.1f}%：{worst[1]}）")
+
+
+def content_hspan(img, rect, k=1.0):
+    """半屏矩形里有内容的 (最左列, 最右列)，返回逻辑坐标；没有内容返回 None。img 须是 8 位灰度图。"""
+    w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+    buf = img.constBits()
+    x0, x1 = max(0, int(rect.left() * k)), min(w, int(rect.right() * k))
+    left = right = None
+    for y in range(max(0, int(rect.top() * k)), min(h, int(rect.bottom() * k))):
+        row = bytes(buf[y * bpl + x0: y * bpl + x1])
+        stripped = row.lstrip(b"\x00")
+        if not stripped:
+            continue
+        lo = len(row) - len(stripped)
+        hi = len(row.rstrip(b"\x00")) - 1
+        left = lo if left is None else min(left, lo)
+        right = hi if right is None else max(right, hi)
+    return None if left is None else ((x0 + left) / k, (x0 + right) / k)
+
+
+# 竖屏：上下两半屏的内容都应水平居中（以前下半屏的天气 / 室内是靠左的，和上半屏对不齐）
+worst_h = (0.0, "")
+cv.setGeometry(0, 0, 500, 900)
+for lang in ("zh", "en"):
+    _i18n.lang = lang
+    for day in (_dt.datetime(2026, 12, 1, 15, 8, 42), _dt.datetime(2026, 8, 1, 9, 5, 7)):
+        cv.now = lambda d=day: d
+        cv.set_data(weather=wx.Weather(temp=14.2, code=2, high=14, low=5, pm25=42.0), place="示例区",
+                    indoor=Indoor(temp=23.6, humidity=46, pm25=18.0))
+        for li in range(len(LEFT_PAGES)):
+            for ri in range(len(RIGHT_PAGES)):
+                cv.left, cv.right = li, ri
+                pm = cv.grab()
+                img = pm.toImage().convertToFormat(QImage.Format.Format_Grayscale8)
+                for name, rect in zip(("上", "下"), cv._panes()):
+                    span = content_hspan(img, rect.adjusted(0, 0, 0, -10), pm.devicePixelRatio())   # 排除页码小圆点那一条边
+                    if span is None:
+                        continue
+                    off = abs((span[0] + span[1]) / 2 - rect.center().x()) / rect.width()
+                    if off > worst_h[0]:
+                        worst_h = (off, f"{lang} {day:%m-%d} 上页={LEFT_PAGES[li]} 下页={RIGHT_PAGES[ri]} {name}半屏")
+check(worst_h[0] <= 0.04, f"待机屏（竖屏）：上下两半屏的内容都水平居中（最大偏离半屏宽度的 {worst_h[0] * 100:.1f}%：{worst_h[1]}）")
+
+_i18n.lang = "zh"
+cv.now = lambda: _dt.datetime(2026, 12, 1, 15, 8, 42)
+cv.setGeometry(0, 0, 1000, 500)
+cv.set_data(weather=None, indoor=Indoor())
+cv.right = 1
+check(cv.grab() is not None, "待机屏：无天气 / 无室内传感器时显示说明而不报错")
+cv.stop()
+cv.deleteLater()
+
+# ---- 窗口集成：空闲检测、数据、亮度 ----
+import time as _time
+import app.touch.window as _wm
+from app.touch import store as _store
+
+w.cover.stop()
+w._brightness = None
+check(w.settings["idle_timeout"] == 0 and not w.cover.isVisible(), "待机：默认关闭")
+w._last_input -= 10_000
+w._idle_check()
+check(not w.cover.isVisible(), "待机：超时设为「从不」时永远不会显示")
+
+fetched, placed = [], []
+w._fetch_weather = lambda lat, lon: (fetched.append((lat, lon)), wx.Weather(temp=9.0, code=0, high=11, low=2, pm25=80.0))[1]
+w._fetch_place = lambda lat, lon, lang: (placed.append((lat, lon, lang)), "示例区")[1]
+w._indoor_reader = SimpleNamespace(read=lambda devices: Indoor(temp=23.5, humidity=40, pm25=20.0))
+bk_w = FakeBackend(40)
+w._brightness = Brightness(bk_w, on_saved=w._dim_saved)
+w._setting_changed("idle_timeout", 60)
+w._setting_changed("idle_dim", True)
+check(_store.load_settings()["idle_timeout"] == 60 and _store.load_settings()["idle_dim"] is True, "设置：待机超时与变暗开关已保存")
+w._last_input = _time.monotonic() - 30
+w._idle_check()
+check(not w.cover.isVisible(), "待机：未到超时时间不显示")
+w._last_input = _time.monotonic() - 61
+w._idle_check()
+check(w.cover.isVisible() and w.cover.geometry() == w.rect(), "待机：超时后显示，盖住整个窗口")
+check(pump(lambda: w.cover.weather is not None and w.cover.indoor is not None and w.cover.place == "示例区"), "待机：天气、地名、室内读数都取到了")
+check(fetched == [(34.27, 108.95)], "待机：位置取自设备（小爱音箱优先），只请求一次")
+check(w.settings["coord"] == [34.27, 108.95] and w.settings["place_names"].get("34.27,108.95", {}).get("zh") == "示例区",
+      "待机：位置与地名缓存到设置（地名按坐标记）")
+check(w._brightness.wait_idle() and bk_w.level == 10, "待机：显示时屏幕亮度降到 10%")
+check(_store.load_settings()["dim_restore"] == 40, "待机：调暗期间原亮度持久化（崩溃后可还原）")
+n_fetch = len(fetched)
+w._cover_tick()
+pump(lambda: False, 0.2)
+check(len(fetched) == n_fetch, "待机：天气 30 分钟内不重复请求")
+w._weather_at -= 2000
+w._cover_tick()
+check(pump(lambda: len(fetched) == n_fetch + 1), "待机：超过 30 分钟再刷新天气")
+
+# 翻页持久化
+cw = w.cover.width()
+QTest.mousePress(w.cover, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(cw * 0.75, 400).toPoint())
+QTest.mouseRelease(w.cover, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(cw * 0.75, 200).toPoint())
+check(_store.load_settings()["idle_right"] == 1, "待机：停留的页面已保存")
+
+# 轻点退出：恢复亮度、重新加载
+QTest.mouseClick(w.cover, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(100, 100).toPoint())
+check(not w.cover.isVisible(), "待机：轻点退出")
+check(w._brightness.wait_idle() and bk_w.level == 40, "待机：退出后亮度恢复到 40")
+check(_store.load_settings()["dim_restore"] is None, "待机：恢复后清除崩溃保护记录")
+check(pump(lambda: w.status.text() == ""), "待机：退出后重新加载设备（加载提示出现后又消失）")
+
+# 用户输入会重置计时
+w._last_input = 0.0
+QTest.mouseClick(w.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(5, 5).toPoint())
+check(w._last_input > 0 and _time.monotonic() - w._last_input < 2, "待机：任何输入都会重置计时")
+
+# Esc 退出待机
+w._last_input = _time.monotonic() - 61
+w._idle_check()
+check(w.cover.isVisible(), "待机：再次显示")
+QTest.keyClick(w, Qt.Key.Key_Escape)
+check(not w.cover.isVisible(), "待机：Esc 退出")
+w._brightness.wait_idle()
+
+# 关闭室外天气：不联网
+w._setting_changed("outdoor_weather", False)
+n_fetch = len(fetched)
+w._weather_busy = False
+w._last_input = _time.monotonic() - 61
+w._weather_at = 0
+w._idle_check()
+pump(lambda: False, 0.3)
+check(len(fetched) == n_fetch and w.cover.show_outdoor is False, "待机：关闭室外天气后不联网")
+w._cover_dismiss()
+w._brightness.wait_idle()
+
+# ---- 位置来源 ----
+w._setting_changed("outdoor_weather", True)
+ip_calls = []
+w._fetch_ip = lambda: (ip_calls.append(1), (30.0, 120.0))[1]
+w._setting_changed("weather_source", "ip")
+check(w.settings["coord"] is None and w._weather is None and "34.27,108.95" in w.settings["place_names"],
+      "位置来源：切换后清掉当前位置和天气，但地名缓存保留（按坐标记）")
+fetched.clear()
+w._weather_busy = False
+w.show_cover()
+check(pump(lambda: fetched == [(30.0, 120.0)]), "位置来源：选「网络定位」时用 IP 坐标取天气")
+check(ip_calls == [1] and w.settings["coord"] == [30.0, 120.0], "位置来源：网络定位的坐标已缓存")
+check(pump(lambda: w.settings["place_names"].get("30.0,120.0", {}).get("zh") == "示例区"), "位置来源：地名已缓存")
+w._cover_dismiss()
+w.open_settings()
+QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+from PySide6.QtWidgets import QLabel as _QLabel
+check(any("当前位置：示例区" in x.text() for x in w.overlay.findChildren(_QLabel)), "设置：显示「当前位置」，方便用户核对位置对不对")
+w.overlay.hide()
+# 设备没有坐标 → 自动退到网络定位
+w._setting_changed("weather_source", "auto")
+svc.device_locations = lambda: []
+fetched.clear()
+ip_calls.clear()
+w._weather_busy = False
+w.show_cover()
+check(pump(lambda: fetched == [(30.0, 120.0)]) and ip_calls == [1], "位置来源：设备没有坐标时自动退到网络定位")
+w._cover_dismiss()
+del svc.device_locations
+w._setting_changed("weather_source", "auto")
+
+# 兼容：旧版本存过 "device"，无法识别的来源一律按「自动」处理，不能崩溃
+for legacy in ("device", "", "abc", "99,500"):
+    w.settings["weather_source"] = legacy
+    w.settings["coord"] = None
+    w._weather_busy = False
+    fetched.clear()
+    w.show_cover()
+    check(pump(lambda: len(fetched) == 1) and w.settings["coord"] == [34.27, 108.95], f"位置来源：无法识别的值 {legacy!r} 按「自动」处理")
+    w._cover_dismiss()
+w.settings["weather_source"] = "auto"
+w.settings["coord"] = None
+
+# ---- 位置候选：列出所有可选位置，选哪个固定用哪个 ----
+w._setting_changed("weather_source", "auto")
+w._locations = None
+w.settings["place_names"].clear()   # 清掉之前步骤缓存的地名，验证候选位置会各自解析
+w._fetch_place = lambda lat, lon, lang: {34.27: "雁塔区", 31.23: "黄浦区"}.get(round(lat, 2), "示例区")
+svc.location_calls = 0
+w.open_settings()
+check(pump(lambda: w._locations is not None and len(w._locations) == 2) and svc.location_calls == 1, "位置候选：打开设置后台查出全部候选位置（只查一次云端）")
+
+
+def location_pills():
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    texts = [x.text() for x in w.overlay.findChildren(QPushButton) if x.objectName() == "pill"]
+    return texts[texts.index("自动"):] if "自动" in texts else []   # 超时、亮度档位胶囊在它前面
+
+
+check(pump(lambda: location_pills() == ["自动", "客厅音箱 · 雁塔区", "上海的家 · 黄浦区", "网络定位"]),
+      f"位置候选：列出 自动 + 每个候选（名称 · 地名）+ 网络定位 {location_pills()}")
+check(any("当前位置：" in x.text() for x in w.overlay.findChildren(_QLabel)), "位置候选：显示当前位置")
+pick_btn = next(x for x in w.overlay.findChildren(QPushButton) if x.text() == "上海的家 · 黄浦区")
+pick_btn.click()
+check(w.settings["weather_source"] == "31.23,121.47" and w.settings["coord"] is None, "位置候选：选中后记下该坐标")
+w.overlay.hide()
+fetched.clear()
+w._weather_busy = False
+calls_before = svc.location_calls
+w.show_cover()
+check(pump(lambda: fetched == [(31.23, 121.47)]), "位置候选：选定的位置用于取天气")
+check(svc.location_calls == calls_before, "位置候选：选定后不再查云端设备位置")
+check(pump(lambda: w.cover.place == "黄浦区"), "位置候选：待机屏显示所选位置的地名")
+w._cover_dismiss()
+w.open_settings()
+QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+checked = [x.text() for x in w.overlay.findChildren(QPushButton) if x.objectName() == "pill" and x.isChecked()]
+check("上海的家 · 黄浦区" in checked, "位置候选：面板里选中项与设置一致")
+w.overlay.hide()
+w._setting_changed("weather_source", "auto")
+
+# 设备不支持亮度调节：选项自动关闭
+w._brightness = Brightness(FakeBackend(None), on_saved=w._dim_saved)
+w._setting_changed("idle_dim", True)
+w._brightness.wait_idle()
+w._check_dim()
+check(w.settings["idle_dim"] is False, "亮度：设备不支持时自动关闭该选项")
+
+# 设置面板
+w.btn_settings.click()
+QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # 先清掉上一个弹层里排队待删的旧控件
+pills_s = [x for x in w.overlay.findChildren(QPushButton) if x.objectName() == "pill"]
+check(len(pills_s) == 10, f"设置：6 个超时胶囊 + 4 个位置胶囊（自动、2 个候选、网络定位）；设备不支持亮度时不显示降低到的档位（共 {len(pills_s)} 个）")
+five = next(x for x in pills_s if x.text() == "5 分钟")
+five.click()
+check(w.settings["idle_timeout"] == 300 and _store.load_settings()["idle_timeout"] == 300, "设置：选择 5 分钟超时并保存")
+never = next(x for x in w.overlay.findChildren(QPushButton) if x.text() == "从不")
+never.click()
+check(w.settings["idle_timeout"] == 0, "设置：选择「从不」即关闭待机屏")
+sw_s = w.overlay.findChildren(Switch)
+check(any(not s.isEnabled() for s in sw_s), "设置：设备不支持亮度时，变暗开关置灰")
+w.overlay.hide()
+
+# 崩溃恢复：上次在调暗期间退出，启动时把亮度还原
+w._setting_changed("idle_timeout", 0)
+_store.save_settings({**w.settings, "dim_restore": 33})
+bk_c = FakeBackend(5)
+_orig_brightness = _wm.Brightness
+_wm.Brightness = lambda on_saved=None: _orig_brightness(bk_c, on_saved)
+wc = TouchWindow(FakeService(), state_refresh_ms=0, list_refresh_ms=0, use_cache=False)
+wc._brightness.wait_idle()
+_wm.Brightness = _orig_brightness
+check(bk_c.level == 33, "亮度：启动时发现上次调暗期间退出，已把亮度还原到 33")
+check(_store.load_settings()["dim_restore"] is None, "亮度：还原后清除记录")
+wc.close()
+_store.save_settings({**_store.load_settings(), "idle_timeout": 0, "idle_dim": False})
+w.settings.update(_store.load_settings())
 
 # ---- 缓存：新窗口不等网络即可显示上次的设备列表 ----
 w.close()

@@ -19,6 +19,20 @@ EN = {
     "正在检查登录状态…": "Checking sign-in…", "正在获取登录二维码…": "Getting QR code…",
     "请用米家 App 扫码登录": "Scan with the Mi Home app to sign in",
     "重新获取二维码": "Get a new QR code", "登录失败": "Sign-in failed",
+    # 待机屏
+    "最高": "High", "最低": "Low", "室内": "Indoor", "室外": "Outdoor", "湿度": "Humidity",
+    "天气不可用": "Weather unavailable", "已关闭室外天气": "Outdoor weather is off",
+    "未找到室内传感器": "No indoor sensors found", "正在读取…": "Reading…", "正在获取天气…": "Getting weather…",
+    # 设置
+    "设置": "Settings", "待机屏幕": "Idle screen", "从不": "Never", "分钟": "min",
+    "待机时降低屏幕亮度": "Dim the screen when idle", "降低到": "Dim to",
+    "此设备不支持亮度调节": "Brightness control is not available on this device",
+    "显示室外天气与空气质量": "Show outdoor weather and air quality",
+    "联网获取；只发送取整到约 1 公里的位置": "Uses the internet; only a position rounded to about 1 km is sent",
+    "立即预览待机屏": "Preview idle screen",
+    "位置来源": "Location source", "设备位置": "Device location", "网络定位": "Network (IP)",
+    "当前位置：": "Current place: ", "未获取": "not available yet", "自动": "Auto",
+    "正在查找位置…": "Looking for locations…",
 }
 
 

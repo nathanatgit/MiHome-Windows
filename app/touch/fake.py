@@ -91,3 +91,7 @@ class FakeService:
     def run_action(self, did, name, params=None):
         self._wait()
         self.writes.append(("action", name))
+
+    def device_locations(self):
+        self.location_calls = getattr(self, "location_calls", 0) + 1
+        return [(34.27, 108.95, "客厅音箱"), (31.23, 121.47, "上海的家")]

@@ -10,6 +10,7 @@
 """
 
 import math
+from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -283,6 +284,82 @@ def open_sort(ov: Overlay, settings: dict, apply) -> None:
     sw.clicked.connect(lambda c: (settings.__setitem__("desc", c), apply()))
     v2.addWidget(row)
     lay.addWidget(sec2)
+    lay.addStretch(1)
+
+
+# ---------- 设置 ----------
+
+IDLE_TIMEOUTS = (0, 60, 120, 300, 600, 1800)   # 秒；0 = 从不
+DIM_LEVELS = (5, 10, 20, 30, 50)                # 待机时降到的亮度百分比
+
+
+def _pill_grid(options, current, on_pick, cols: int):
+    """一组互斥胶囊：options 为 [(值, 文字)]。"""
+    grid = QGridLayout()
+    group = QButtonGroup(grid)
+    for k, (value, text) in enumerate(options):
+        b = _pill(text)
+        b.setChecked(value == current)
+        b.clicked.connect(lambda _c=False, v=value: on_pick(v))
+        group.addButton(b)
+        grid.addWidget(b, k // cols, k % cols)
+    return grid
+
+
+def open_settings(ov: Overlay, settings: dict, on_change, dim_available, preview,
+                  locations=None, names=None, place: str = "") -> None:
+    """待机屏设置：超时、变暗、室外天气、预览。on_change(键, 值) 由窗口处理并保存；
+    dim_available 为 False 表示本设备不支持亮度调节（该选项置灰），None 表示还没探测过。"""
+    lay = ov.open(tr("设置"))
+
+    sec, v = _section()
+    head = QHBoxLayout()
+    head.addWidget(IconCircle("mode"))
+    head.addWidget(_label(tr("待机屏幕"), "row"), 1)
+    v.addLayout(head)
+    opts = [(t, tr("从不") if t == 0 else f"{t // 60} {tr('分钟')}") for t in IDLE_TIMEOUTS]
+    v.addLayout(_pill_grid(opts, settings["idle_timeout"], lambda t: on_change("idle_timeout", t), 3))
+    lay.addWidget(sec)
+
+    sec2, v2 = _section()
+    row, sw = _switch_row("range", tr("待机时降低屏幕亮度"), bool(settings["idle_dim"]) and dim_available is not False)
+    sw.clicked.connect(lambda c: on_change("idle_dim", c))
+    v2.addWidget(row)
+    if dim_available is False:
+        sw.setEnabled(False)
+        v2.addWidget(_label(tr("此设备不支持亮度调节"), "psub"))
+    else:
+        v2.addWidget(_label(tr("降低到"), "psub"))
+        v2.addLayout(_pill_grid([(n, f"{n}%") for n in DIM_LEVELS], settings["idle_dim_level"],
+                                lambda n: on_change("idle_dim_level", n), 5))
+    lay.addWidget(sec2)
+
+    sec3, v3 = _section()
+    row, sw3 = _switch_row("power", tr("显示室外天气与空气质量"), bool(settings["outdoor_weather"]))
+    sw3.clicked.connect(lambda c: on_change("outdoor_weather", c))
+    v3.addWidget(row)
+    note = _label(tr("联网获取；只发送取整到约 1 公里的位置"), "psub")
+    note.setWordWrap(True)
+    v3.addWidget(note)
+    v3.addWidget(_label(tr("位置来源"), "psub"))
+    # 所有可选位置：自动 / 设备与家庭自带的位置（附地名）/ 网络定位。选哪个就固定用哪个
+    options = [("auto", tr("自动"))]
+    for lat, lon, label in locations or []:
+        key = f"{round(lat, 2)},{round(lon, 2)}"
+        name = (names or {}).get(key, "")
+        options.append((key, f"{label} · {name}" if label and name else (label or name or key)))
+    options.append(("ip", tr("网络定位")))
+    v3.addLayout(_pill_grid(options, settings["weather_source"], lambda s: on_change("weather_source", s), 1))
+    if locations is None:
+        v3.addWidget(_label(tr("正在查找位置…"), "psub"))
+    v3.addWidget(_label(tr("当前位置：") + (place or tr("未获取")), "psub"))   # 让用户能看出位置对不对
+    lay.addWidget(sec3)
+
+    grid = QGridLayout()
+    grid.addWidget(_tile(SimpleNamespace(desc=tr("立即预览待机屏")), lambda _a, _b: (ov.hide(), preview())), 0, 0)
+    holder = QWidget()
+    holder.setLayout(grid)
+    lay.addWidget(holder)
     lay.addStretch(1)
 
 

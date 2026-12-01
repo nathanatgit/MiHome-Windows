@@ -13,7 +13,19 @@ SORT_MODES = [("online", "在线优先"), ("type", "设备类型"), ("state", "�
 
 _SETTINGS = "touch_settings.json"
 _CACHE = "touch_cache.json"
-_DEFAULTS = {"lang": "zh", "dark": False, "sort": "online", "desc": False, "order": [], "sizes": {}}
+_DEFAULTS = {
+    "lang": "zh", "dark": False, "sort": "online", "desc": False, "order": [], "sizes": {},
+    # 待机屏幕：默认全部关闭，用户在「设置」里自己打开
+    "idle_timeout": 0,        # 多少秒无操作后显示待机屏；0 = 从不
+    "idle_dim": False,        # 待机时是否降低屏幕亮度（Windows 亮度控制，设备不支持则无效）
+    "idle_dim_level": 10,     # 降到的亮度百分比
+    "dim_restore": None,      # 调暗期间记下的原亮度；程序若在此期间崩溃，下次启动据此还原
+    "outdoor_weather": True,  # 待机屏显示室外天气（联网；只发送取整后的坐标）
+    "idle_left": 0, "idle_right": 0,  # 上次停留的左 / 右半屏页面
+    "weather_source": "auto",  # 室外天气的位置来源：auto 自动 / ip 网络定位 / "纬度,经度"（选中的某个候选位置）
+    "coord": None,            # 缓存的位置 [纬度, 经度]
+    "place_names": {},        # 缓存的地名 {"纬度,经度": {"zh": "...", "en": "..."}}，按坐标记，切换来源不会丢
+}
 
 
 def _read(name: str):
@@ -29,7 +41,7 @@ def _write(name: str, data) -> None:
 
 def load_settings() -> dict:
     s = {**_DEFAULTS, **(_read(_SETTINGS) or {})}
-    s["order"], s["sizes"] = list(s["order"]), dict(s["sizes"])  # 不与默认值共用同一个对象
+    s["order"], s["sizes"], s["place_names"] = list(s["order"]), dict(s["sizes"]), dict(s["place_names"])  # 不与默认值共用同一个对象
     return s
 
 
