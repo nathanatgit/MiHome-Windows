@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MiHome-Windows: 米家设备的 Windows 桌面控制端
+# Copyright (C) 2026 MiHome-Windows contributors
+"""界面语言：代码里写中文原文，tr() 在英文模式下查表替换；
+pick() 处理米家规格里「English / 中文」格式的描述，只取一边。"""
+
+lang = "zh"  # "zh" / "en"，由窗口按设置写入
+
+EN = {
+    "米家": "Mi Home", "设备": "Devices", "自动化": "Automation", "全屋": "All",
+    "排序": "Sort", "夜间": "Dark", "日间": "Light", "刷新": "Refresh",
+    "全屏": "Fullscreen", "退出全屏": "Exit fullscreen", "退出": "Quit",
+    "在线优先": "Online first", "设备类型": "Type", "设备状态": "State", "自定义": "Custom",
+    "降序": "Descending",
+    "已开": "On", "已关": "Off", "离线": "Offline", "手动场景": "Manual scene",
+    "正在加载…": "Loading…", "加载中…": "Loading…", "请稍候…": "Please wait…",
+    "已执行：": "Done: ", "卡片大小": "Card size", "标准": "Standard", "宽": "Wide", "大": "Large", "已切换为自定义排序": "Switched to custom order",
+    "没有可控制的属性": "Nothing to control",
+    "正在检查登录状态…": "Checking sign-in…", "正在获取登录二维码…": "Getting QR code…",
+    "请用米家 App 扫码登录": "Scan with the Mi Home app to sign in",
+    "重新获取二维码": "Get a new QR code", "登录失败": "Sign-in failed",
+}
+
+
+def tr(text: str) -> str:
+    return EN.get(text, text) if lang == "en" else text
+
+
+def _has_cjk(s: str) -> bool:
+    return any("一" <= ch <= "鿿" for ch in s)
+
+
+def pick(text: str) -> str:
+    """「English / 中文」按当前语言取一边；只有一种语言时原样返回。"""
+    parts = [p.strip() for p in (text or "").split(" / ")]
+    if len(parts) < 2:
+        return text or ""
+    want = [p for p in parts if _has_cjk(p) == (lang == "zh")]
+    return (want or parts)[0]
+
+
+def opt_label(item: dict) -> str:
+    """枚举选项的显示文字：中文模式优先 desc_zh_cn，否则从 description 取当前语言一边。"""
+    return ((item.get("desc_zh_cn") if lang == "zh" else None)
+            or pick(item.get("description") or "") or str(item["value"]))

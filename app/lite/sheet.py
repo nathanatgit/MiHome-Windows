@@ -1,0 +1,537 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MiHome-Windows: 米家设备的 Windows 桌面控制端
+# Copyright (C) 2026 MiHome-Windows contributors
+"""二级弹出卡片：窗口内的浮层（不是新窗口，全屏中控下不会被切走）。
+
+样式参照米家平板版：居中的竖向大圆角卡片，顶部返回 + 居中标题，下面是一块块白色分组，
+每行「彩色圆形图标 + 标题 + 右侧控件」。同一个浮层承载「设备详情」和「排序设置」。
+详情按设备规格生成：电源键 / 开关 / 滑块 / 枚举胶囊 / 动作瓷砖 / 只读数值条；
+写入时控件置灰，云端返回后才算完成。
+"""
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractButton, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget,
+)
+
+from app.core.jobs import PRIORITY_CONTROL
+from app.lite.grid import touch_scroll
+from app.lite import i18n
+from app.lite.i18n import opt_label, pick, tr
+from app.lite.store import SORT_MODES
+from app.lite.theme import SHEET_ACCENT
+
+MIN_W, MAX_W = 520, 1000  # 弹层宽度范围（逻辑像素），在其间随内容自适应
+COLORS: dict = {}  # 当前主题，由 Overlay.set_theme 写入，自绘控件读取
+
+
+# ---------- 自绘小部件 ----------
+
+def _glyph(p: QPainter, kind: str, c: QPointF, s: float, color: QColor) -> None:
+    """图标字形：power / range / mode / play，s 为缩放（1.0 约 22px 见方）。"""
+    pen = QPen(color, 2.4 * s)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if kind == "power":
+        p.drawArc(QRectF(c.x() - 8 * s, c.y() - 7 * s, 16 * s, 16 * s), 130 * 16, 280 * 16)
+        p.drawLine(QPointF(c.x(), c.y() - 10 * s), QPointF(c.x(), c.y() - 1 * s))
+    elif kind == "range":
+        for dy, kx in ((-5, -3), (5, 4)):
+            p.drawLine(QPointF(c.x() - 9 * s, c.y() + dy * s), QPointF(c.x() + 9 * s, c.y() + dy * s))
+            p.setBrush(color)
+            p.drawEllipse(QPointF(c.x() + kx * s, c.y() + dy * s), 3 * s, 3 * s)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+    elif kind == "mode":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        for dx in (-5, 5):
+            for dy in (-5, 5):
+                p.drawRoundedRect(QRectF(c.x() + (dx - 3.5) * s, c.y() + (dy - 3.5) * s, 7 * s, 7 * s), 2 * s, 2 * s)
+    else:  # play
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawPolygon([QPointF(c.x() - 5 * s, c.y() - 8 * s), QPointF(c.x() - 5 * s, c.y() + 8 * s),
+                       QPointF(c.x() + 8 * s, c.y())])
+
+
+class IconCircle(QWidget):
+    def __init__(self, kind: str, size: int = 44):
+        super().__init__()
+        self.kind = kind
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(SHEET_ACCENT))
+        p.drawEllipse(self.rect())
+        _glyph(p, self.kind, QPointF(self.rect().center()) + QPointF(0.5, 0.5), self.width() / 44, QColor("white"))
+
+
+class Switch(QAbstractButton):
+    """iOS 式开关。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setCheckable(True)
+        self.setFixedSize(72, 40)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self.isEnabled():
+            p.setOpacity(0.5)
+        on = self.isChecked()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(SHEET_ACCENT if on else COLORS["sheet_track"]))
+        p.drawRoundedRect(self.rect(), 20, 20)
+        p.setBrush(QColor("white"))
+        p.drawEllipse(QRectF(36 if on else 4, 4, 32, 32))
+
+
+class PowerButton(QAbstractButton):
+    """详情顶部的大圆形电源键。"""
+
+    def __init__(self, on: bool):
+        super().__init__()
+        self.on = on
+        self.setFixedSize(92, 92)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self.isEnabled():
+            p.setOpacity(0.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(SHEET_ACCENT if self.on else COLORS["sheet_track"]))
+        p.drawEllipse(self.rect())
+        _glyph(p, "power", QPointF(self.rect().center()), 1.9,
+               QColor("white") if self.on else QColor(COLORS["dim"]))
+
+
+# ---------- 浮层 ----------
+
+class Overlay(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("overlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._pw = MIN_W
+        self.token = 0  # 每次打开自增，作废上一次未返回的异步回调
+        self.panel = QFrame(self)
+        self.panel.setObjectName("panel")
+        col = QVBoxLayout(self.panel)
+        col.setContentsMargins(18, 14, 18, 18)
+        head = QHBoxLayout()
+        back = QPushButton("←")
+        back.setObjectName("back")
+        back.clicked.connect(self.hide)
+        mid = QVBoxLayout()
+        mid.setSpacing(0)
+        self.title = QLabel()
+        self.title.setObjectName("ptitle")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.subtitle = QLabel()
+        self.subtitle.setObjectName("psub")
+        self.subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mid.addWidget(self.title)
+        mid.addWidget(self.subtitle)
+        spacer = QWidget()
+        spacer.setFixedWidth(56)
+        head.addWidget(back)
+        head.addLayout(mid, 1)
+        head.addWidget(spacer)
+        col.addLayout(head)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        touch_scroll(scroll.viewport())
+        body = QWidget()
+        body.setObjectName("pbody")
+        self.lay = QVBoxLayout(body)
+        self.lay.setSpacing(12)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(body)
+        self.scroll = scroll
+        col.addWidget(scroll, 1)
+        self._tall = True
+        self.hide()
+
+    def set_theme(self, theme: dict) -> None:
+        COLORS.clear()
+        COLORS.update(theme)
+
+    def open(self, title: str, subtitle: str = "", tall: bool = True) -> QVBoxLayout:
+        self.token += 1
+        self.clear()
+        self.title.setText(title)
+        self.subtitle.setText(subtitle)
+        self.subtitle.setVisible(bool(subtitle))
+        self._tall = tall
+        self._pw = MIN_W
+        self._place()
+        self.show()
+        self.raise_()
+        return self.lay
+
+    def clear(self) -> None:
+        _drop(self.lay)
+
+    def max_width(self) -> int:
+        return min(self.width() - 40, MAX_W)
+
+    def fit(self) -> None:
+        """内容建好后调用：宽度在最小值与最大值之间随内容自适应。
+        内容再宽也放不下时，用满最大宽度并让文字折行，避免左右滑动。"""
+        maxw = self.max_width()
+        for child in self.panel.findChildren(QWidget):
+            child.ensurePolished()  # 样式（字号、内边距）生效后再量，否则会量小
+            child.show()  # 新建的子控件要到下一轮事件循环才显示，未显示的控件布局当作空，会量成 0
+        self.lay.invalidate()
+        need = lambda: self.lay.totalMinimumSize().width() + 36  # noqa: E731  36 = 面板左右内边距
+        if need() > maxw:
+            for lb in self.panel.findChildren(QLabel):
+                lb.setWordWrap(True)
+            self._pw = maxw
+        else:
+            self._pw = max(MIN_W, need())
+        self._place()
+
+    def _place(self) -> None:
+        w, h = self.width(), self.height()
+        pw = min(self._pw, w - 40)
+        ph = min(h - 40, 1100) if self._tall else min(h - 40, 470)
+        self.panel.setGeometry((w - pw) // 2, (h - ph) // 2, pw, ph)
+
+    def resizeEvent(self, e) -> None:
+        self._place()
+
+    def mousePressEvent(self, e) -> None:
+        if not self.panel.geometry().contains(e.position().toPoint()):
+            self.hide()
+
+
+def _drop(lay) -> None:
+    while lay.count():
+        item = lay.takeAt(0)
+        if item.widget():
+            item.widget().deleteLater()
+        elif item.layout():
+            _drop(item.layout())
+
+
+def _section() -> tuple[QFrame, QVBoxLayout]:
+    f = QFrame()
+    f.setObjectName("sec")
+    v = QVBoxLayout(f)
+    v.setContentsMargins(20, 14, 20, 14)
+    return f, v
+
+
+def _label(text: str, name: str = "") -> QLabel:
+    lb = QLabel(text)
+    if name:
+        lb.setObjectName(name)
+    return lb
+
+
+def _pill(text: str, checkable: bool = True) -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName("pill")
+    b.setCheckable(checkable)
+    return b
+
+
+def _switch_row(kind: str, text: str, on: bool) -> tuple[QWidget, Switch]:
+    row = QWidget()
+    h = QHBoxLayout(row)
+    h.setContentsMargins(0, 4, 0, 4)
+    sw = Switch()
+    sw.setChecked(on)
+    h.addWidget(IconCircle(kind))
+    h.addWidget(_label(text, "row"), 1)
+    h.addWidget(sw)
+    return row, sw
+
+
+# ---------- 排序 ----------
+
+def open_sort(ov: Overlay, settings: dict, apply) -> None:
+    lay = ov.open(tr("排序"), tall=False)
+    sec, v = _section()
+    grid = QGridLayout()
+    group = QButtonGroup(ov)
+    for k, (mode, name) in enumerate(SORT_MODES):
+        b = _pill(tr(name))
+        b.setChecked(settings["sort"] == mode)
+        b.clicked.connect(lambda _c=False, m=mode: (settings.__setitem__("sort", m), apply()))
+        group.addButton(b)
+        grid.addWidget(b, k // 2, k % 2)
+    v.addLayout(grid)
+    lay.addWidget(sec)
+    sec2, v2 = _section()
+    row, sw = _switch_row("range", tr("降序"), settings["desc"])
+    sw.clicked.connect(lambda c: (settings.__setitem__("desc", c), apply()))
+    v2.addWidget(row)
+    lay.addWidget(sec2)
+    lay.addStretch(1)
+
+
+# ---------- 设备详情 ----------
+
+def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power, size="small", on_size=None) -> None:
+    """icon: 设备图标 QPixmap 或 None；state: 当前开关状态或 None；
+    on_power(did, new_state): 电源键写入成功后回调，用来同步卡片；
+    size / on_size(key): 当前卡片大小（small/wide/large）与修改回调。"""
+    sub = f"{dev.room_name}" + ("" if state is None else f" | {tr('已开' if state else '已关')}")
+    lay = ov.open(dev.name, sub)
+    token = ov.token
+    note = _label(tr("加载中…"), "psub")
+    note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    lay.addWidget(note)
+
+    def alive() -> bool:
+        return ov.isVisible() and ov.token == token
+
+    def fail(exc):
+        if alive():
+            note.setText(str(exc))
+
+    def got_detail(detail):
+        if not alive():
+            return
+        props = [p for p in detail.props if p.writable and
+                 (p.value_list or p.type in ("bool", "int", "uint", "float"))]
+        stats = [p for p in detail.props if p.readable and not p.writable
+                 and p.type in ("int", "uint", "float")][:4]
+        names = [p.name for p in props + stats]
+        jobs.submit(lambda: svc.read_props(dev.did, names),
+                    lambda vals: build(detail, props, stats, vals), fail, priority=PRIORITY_CONTROL)
+
+    def write(widget, name, value, on_error=None):
+        """写入期间控件置灰；云端返回后才恢复。"""
+        widget.setEnabled(False)
+
+        def done(exc=None):
+            if ov.token != token:  # 弹层已换成别的设备，控件已销毁
+                return
+            widget.setEnabled(True)
+            if exc is not None and on_error:
+                on_error()
+            note.setText("" if exc is None else str(exc))
+
+        jobs.submit(lambda: svc.write_prop(dev.did, name, value),
+                    lambda _r: done(), done, priority=PRIORITY_CONTROL)
+
+    def build(detail, props, stats, vals):
+        nonlocal note
+        if not alive():
+            return
+        ov.clear()
+        note = _label("", "psub")  # 旧的提示标签已随 clear 销毁，重新建一个
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if state is not None:
+            lay.addWidget(_hero(dev, icon, state))
+        if stats:
+            lay.addWidget(_stats(stats, vals))
+        if on_size:
+            lay.addWidget(_size_card(size, on_size))
+        bools = [p for p in props if p.type == "bool" and not p.value_list]
+        if bools:
+            sec, v = _section()
+            for p in bools:
+                row, sw = _switch_row("power", pick(p.desc), bool(vals.get(p.name)))
+                sw.clicked.connect(lambda c, p=p, sw=sw: write(sw, p.name, c, lambda: sw.setChecked(not c)))
+                v.addWidget(row)
+            lay.addWidget(sec)
+        for p in props:
+            if p.value_list:
+                lay.addWidget(_enum_card(p, vals.get(p.name), write, ov.max_width() - 76))
+            elif p.type != "bool" and p.range:
+                lay.addWidget(_range_card(p, vals.get(p.name), write))
+        if detail.actions:
+            grid = QGridLayout()
+            for k, a in enumerate(detail.actions):
+                grid.addWidget(_tile(a, run), k // 2, k % 2)
+            holder = QWidget()
+            holder.setLayout(grid)
+            lay.addWidget(holder)
+        if not (state is not None or stats or props or detail.actions):
+            lay.addWidget(_label(tr("没有可控制的属性"), "psub"))
+        lay.addWidget(note)
+        lay.addStretch(1)
+        ov.fit()
+
+    def run(action, btn):
+        btn.setEnabled(False)
+
+        def done(exc=None):
+            if ov.token != token:
+                return
+            btn.setEnabled(True)
+            note.setText(str(exc) if exc is not None else tr("已执行：") + pick(action.desc))
+
+        jobs.submit(lambda: svc.run_action(dev.did, action.name),
+                    lambda _r: done(), done, priority=PRIORITY_CONTROL)
+
+    def _hero(dev, icon, state):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(6, 8, 6, 8)
+        if icon is not None:
+            pic = QLabel()
+            pic.setPixmap(icon)
+            h.addWidget(pic)
+        col = QVBoxLayout()
+        status = _label(tr("已开" if state else "已关"), "hero")
+        col.addWidget(status)
+        col.addWidget(_label(dev.model, "psub"))
+        h.addLayout(col, 1)
+        btn = PowerButton(state)
+        h.addWidget(btn)
+
+        def toggle():
+            cur = btn.on
+            btn.setEnabled(False)
+            status.setText(tr("请稍候…"))
+
+            def ok(new):
+                on_power(dev.did, new)  # 云端状态已变，卡片必须同步
+                if ov.token != token:
+                    return
+                btn.on = new
+                btn.setEnabled(True)
+                status.setText(tr("已开" if new else "已关"))
+
+            def err(exc):
+                if ov.token != token:
+                    return
+                btn.setEnabled(True)
+                status.setText(tr("已开" if cur else "已关"))
+                note.setText(str(exc))
+
+            jobs.submit(lambda: svc.toggle_power(dev.did, cur), ok, err, priority=PRIORITY_CONTROL)
+
+        btn.clicked.connect(toggle)
+        return w
+
+    jobs.submit(lambda: svc.device_detail(dev.did), got_detail, fail, priority=PRIORITY_CONTROL)
+
+
+def _size_card(size: str, on_size) -> QFrame:
+    sec, v = _section()
+    head = QHBoxLayout()
+    head.addWidget(IconCircle("mode"))
+    head.addWidget(_label(tr("卡片大小"), "row"), 1)
+    v.addLayout(head)
+    row = QHBoxLayout()
+    group = QButtonGroup(sec)
+    for key, name in (("small", "标准"), ("wide", "宽"), ("large", "大")):
+        b = _pill(tr(name))
+        b.setChecked(size == key)
+        group.addButton(b)
+        b.clicked.connect(lambda _c=False, k=key: on_size(k))
+        row.addWidget(b)
+    v.addLayout(row)
+    return sec
+
+
+def _stats(stats, vals) -> QFrame:
+    sec, _ = _section()
+    h = QHBoxLayout()
+    for p in stats:
+        v = vals.get(p.name)
+        col = QVBoxLayout()
+        text = "--" if v is None else (f"{v:.2f}".rstrip("0").rstrip(".") if isinstance(v, float) else str(v))
+        a = _label(text, "stat")
+        a.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        b = _label(pick(p.desc), "psub")
+        b.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        b.setWordWrap(True)
+        col.addWidget(a)
+        col.addWidget(b)
+        h.addLayout(col, 1)
+    sec.layout().addLayout(h)
+    return sec
+
+
+def _range_card(p, value, write) -> QFrame:
+    lo, hi, step = p.range
+    step = step or 1
+    n = max(1, round((hi - lo) / step))
+    val = lambda i: (lo + i * step) if p.type == "float" else int(lo + i * step)  # noqa: E731
+    sec, v = _section()
+    head = QHBoxLayout()
+    head.addWidget(IconCircle("range"))
+    head.addWidget(_label(pick(p.desc), "row"), 1)
+    num = _label("", "row")
+    head.addWidget(num)
+    v.addLayout(head)
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(0, n)
+    slider.setMinimumHeight(48)
+    slider.setValue(round((value - lo) / step) if value is not None else 0)
+    num.setText(str(val(slider.value())))
+    slider.valueChanged.connect(lambda i: num.setText(str(val(i))))
+    slider.sliderReleased.connect(lambda: write(slider, p.name, val(slider.value())))
+    v.addWidget(slider)
+    return sec
+
+
+def _enum_card(p, value, write, avail: int) -> QFrame:
+    sec, v = _section()
+    head = QHBoxLayout()
+    head.addWidget(IconCircle("mode"))
+    head.addWidget(_label(pick(p.desc), "row"), 1)
+    v.addLayout(head)
+    group = QButtonGroup(sec)
+    cur = [value]
+    pills = []
+    for item in p.value_list:
+        b = _pill(opt_label(item))
+        b.ensurePolished()
+        b.setChecked(item["value"] == value)
+        group.addButton(b)
+
+        def choose(_c=False, item=item):
+            prev, cur[0] = cur[0], item["value"]
+            write(sec, p.name, item["value"], lambda: _restore(group, p.value_list, prev, cur))
+
+        b.clicked.connect(choose)
+        pills.append(b)
+    # 每行放几个：按最宽的胶囊和可用宽度算，最多 3 列，放不下就减列
+    wmax = max((b.sizeHint().width() + 6 for b in pills), default=0)
+    grid = QGridLayout()
+    cols = next((n for n in (3, 2) if n * wmax + (n - 1) * grid.spacing() <= avail), 1)
+    for k, b in enumerate(pills):
+        grid.addWidget(b, k // cols, k % cols)
+    v.addLayout(grid)
+    return sec
+
+
+def _restore(group, value_list, prev, cur) -> None:
+    cur[0] = prev
+    for b, item in zip(group.buttons(), value_list):
+        b.setChecked(item["value"] == prev)
+
+
+def _tile(action, run) -> QPushButton:
+    b = QPushButton()
+    b.setObjectName("tile")
+    h = QHBoxLayout(b)
+    h.setContentsMargins(20, 0, 16, 0)
+    h.addWidget(IconCircle("play"))
+    lb = _label(pick(action.desc), "row")
+    lb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    h.addWidget(lb, 1)
+    b.clicked.connect(lambda: run(action, b))
+    return b
