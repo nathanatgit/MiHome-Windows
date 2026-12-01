@@ -8,7 +8,13 @@
   --windowed  普通窗口（默认全屏，适合挂墙中控）
 """
 
+import os
 import sys
+
+# 无控制台（打包的 --windowed）时 stdout/stderr 为 None，mijiaAPI 的日志器会对其调用 isatty()
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w"))
 
 
 def main() -> int:
