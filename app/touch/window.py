@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # MiHome-Windows: 米家设备的 Windows 桌面控制端
 # Copyright (C) 2026 MiHome-Windows contributors
-"""Lite 主窗口：参照米家平板版——顶部家庭名与操作、页签（设备 / 自动化）、房间标签、卡片网格。
+"""Touch 主窗口：参照米家平板版——顶部家庭名与操作、页签（设备 / 自动化）、房间标签、卡片网格。
 
 service 为鸭子类型（MijiaService 或 FakeService）。
 开关不做乐观更新：点电源键后该卡片转圈，云端返回后才改状态；点卡片其余部分弹出详情。
@@ -15,14 +15,14 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
-from app.lite import i18n, store
-from app.lite.cards import SIZES, CardPainter, build_quick, power_hit
-from app.lite.i18n import tr
-from app.lite.grid import CardGrid, touch_scroll
-from app.lite.qr import render_qr
-from app.lite.sheet import Overlay, open_detail, open_sort
-from app.lite.theme import DARK, LIGHT, stylesheet
-from app.lite.winutil import keep_awake
+from app.touch import i18n, store
+from app.touch.cards import SIZES, CardPainter, build_quick, power_hit
+from app.touch.i18n import tr
+from app.touch.grid import CardGrid, touch_scroll
+from app.touch.qr import render_qr
+from app.touch.sheet import Overlay, open_detail, open_sort
+from app.touch.theme import DARK, LIGHT, stylesheet
+from app.touch.winutil import keep_awake
 
 STATE_REFRESH_MS = 15_000   # 开关状态
 LIST_REFRESH_MS = 300_000   # 设备列表 + 场景
@@ -55,11 +55,11 @@ def _clear(lay) -> None:
             item.widget().deleteLater()
 
 
-class LiteWindow(QMainWindow):
+class TouchWindow(QMainWindow):
     def __init__(self, service, state_refresh_ms: int = STATE_REFRESH_MS,
                  list_refresh_ms: int = LIST_REFRESH_MS, use_cache: bool = True):
         super().__init__()
-        self.setWindowTitle("米家 Lite")
+        self.setWindowTitle("米家 Touch")
         self._svc = service
         self._use_cache = use_cache
         self._jobs = JobExecutor(self)

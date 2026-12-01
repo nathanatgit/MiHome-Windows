@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # MiHome-Windows: 米家设备的 Windows 桌面控制端
 # Copyright (C) 2026 MiHome-Windows contributors
-"""离线假服务：与 MijiaService 的 Lite 所用子集同形，供测试与 --fake 演示。"""
+"""离线假服务：与 MijiaService 的 Touch 所用子集同形，供测试与 --fake 演示。"""
 
 import time
 

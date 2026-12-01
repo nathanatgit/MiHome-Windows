@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # MiHome-Windows: 米家设备的 Windows 桌面控制端
 # Copyright (C) 2026 MiHome-Windows contributors
-"""Lite 的设置与缓存持久化，以及设备排序。"""
+"""Touch 的设置与缓存持久化，以及设备排序。"""
 
 import dataclasses
 import json
@@ -11,8 +11,8 @@ from app.core.models import DeviceInfo
 
 SORT_MODES = [("online", "在线优先"), ("type", "设备类型"), ("state", "设备状态"), ("custom", "自定义")]
 
-_SETTINGS = "lite_settings.json"
-_CACHE = "lite_cache.json"
+_SETTINGS = "touch_settings.json"
+_CACHE = "touch_cache.json"
 _DEFAULTS = {"lang": "zh", "dark": False, "sort": "online", "desc": False, "order": [], "sizes": {}}
 
 

@@ -18,7 +18,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QScroller, QScrollerProperties, QWidget
 
-from app.lite.cards import CARD_H, CARD_MIN_W
+from app.touch.cards import CARD_H, CARD_MIN_W
 
 _MOVE_THRESHOLD = 10      # 超过则判定为滚动
 _LONG_PRESS_MS = 450

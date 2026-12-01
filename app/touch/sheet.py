@@ -19,11 +19,11 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.jobs import PRIORITY_CONTROL
-from app.lite.grid import touch_scroll
-from app.lite import i18n
-from app.lite.i18n import opt_label, pick, tr
-from app.lite.store import SORT_MODES
-from app.lite.theme import SHEET_ACCENT
+from app.touch.grid import touch_scroll
+from app.touch import i18n
+from app.touch.i18n import opt_label, pick, tr
+from app.touch.store import SORT_MODES
+from app.touch.theme import SHEET_ACCENT
 
 MIN_W, MAX_W = 520, 1000  # 弹层宽度范围（逻辑像素），在其间随内容自适应
 COLORS: dict = {}  # 当前主题，由 Overlay.set_theme 写入，自绘控件读取

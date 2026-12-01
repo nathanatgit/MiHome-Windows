@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Lite 离线回归：假服务驱动登录、加载、排序、开关、详情、自动化、拖动、滚动、夜间模式。"""
+"""Touch 离线回归：假服务驱动登录、加载、排序、开关、详情、自动化、拖动、滚动、夜间模式。"""
 
 import os
 import time
@@ -16,11 +16,11 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSlider
 
 app = QApplication([])
 
-from app.lite import store
-from app.lite.cards import power_center
-from app.lite.fake import FakeService
-from app.lite.sheet import Switch
-from app.lite.window import PAGE_DEVICES, PAGE_LOGIN, PAGE_SCENES, LiteWindow
+from app.touch import store
+from app.touch.cards import power_center
+from app.touch.fake import FakeService
+from app.touch.sheet import Switch
+from app.touch.window import PAGE_DEVICES, PAGE_LOGIN, PAGE_SCENES, TouchWindow
 
 
 def pump(until, timeout=5.0):
@@ -44,7 +44,7 @@ def check(cond, msg):
 
 
 def new_window(svc, **kw):
-    w = LiteWindow(svc, state_refresh_ms=0, list_refresh_ms=0, use_cache=False, **kw)
+    w = TouchWindow(svc, state_refresh_ms=0, list_refresh_ms=0, use_cache=False, **kw)
     w.resize(1000, 700)
     w.show()
     w.start()
@@ -114,7 +114,7 @@ pills[3].click()
 check(pump(lambda: ("mode", 0) in svc.writes), "枚举胶囊写入")
 tiles[0].click()
 check(pump(lambda: ("action", "toggle") in svc.writes), "动作瓷砖执行")
-from app.lite.sheet import PowerButton
+from app.touch.sheet import PowerButton
 hero = w.overlay.findChildren(PowerButton)
 check(len(hero) == 1, "详情顶部有大电源键")
 w.overlay.hide()
@@ -155,7 +155,7 @@ del svc.device_detail
 w.overlay.hide()
 
 # ---- 大卡片：更大的网格，卡片里直接显示控件 ----
-from app.lite.cards import CARD_H, SIZES
+from app.touch.cards import CARD_H, SIZES
 
 w.overlay.hide()
 g = w.dev_grid
@@ -281,7 +281,7 @@ check(store.load_settings()["dark"] is True, "夜间模式已持久化")
 w.btn_theme.click()
 
 # ---- 语言：英文 / 中文 ----
-from app.lite import i18n
+from app.touch import i18n
 check(i18n.pick("Switch Status / 开关状态") == "开关状态", "中文模式只取中文")
 w.btn_lang.click()
 check(i18n.lang == "en" and w.btn_lang.text() == "中", "切到英文，按钮变为「中」")
@@ -315,7 +315,7 @@ check(not w.isFullScreen() and w.btn_quit.isHidden(), "退出全屏后隐藏退�
 w.close()
 app.processEvents()
 slow = FakeService(delay=0.5)
-w2 = LiteWindow(slow, state_refresh_ms=0, list_refresh_ms=0, use_cache=True)
+w2 = TouchWindow(slow, state_refresh_ms=0, list_refresh_ms=0, use_cache=True)
 w2.resize(1000, 700)
 w2.show()
 w2.start()

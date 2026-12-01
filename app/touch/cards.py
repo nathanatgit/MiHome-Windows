@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
 
-from app.lite.i18n import opt_label, pick, tr
-from app.lite.theme import ACCENT, BUSY, DIM_ON, INK_ON, LIGHT, SHEET_ACCENT
+from app.touch.i18n import opt_label, pick, tr
+from app.touch.theme import ACCENT, BUSY, DIM_ON, INK_ON, LIGHT, SHEET_ACCENT
 
 CARD_H = 190
 CARD_MIN_W = 190

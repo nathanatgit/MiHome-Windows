@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Lite 滚动基准：假数据、全屏，程序化滚动，输出每步耗时与每步绘制的卡片数。
+"""Touch 滚动基准：假数据、全屏，程序化滚动，输出每步耗时与每步绘制的卡片数。
 
 用法: bench_scroll.exe [结果文件路径]（默认写到 exe 同目录 bench.txt）
 """
@@ -15,15 +15,15 @@ from PySide6.QtWidgets import QApplication
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.lite.fake import FakeService
-from app.lite.window import LiteWindow
+from app.touch.fake import FakeService
+from app.touch.window import TouchWindow
 
 
 def main() -> int:
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(os.path.abspath(sys.argv[0])), "bench.txt")
     app = QApplication(sys.argv)
-    w = LiteWindow(FakeService(count=60), state_refresh_ms=0, list_refresh_ms=0, use_cache=False)
+    w = TouchWindow(FakeService(count=60), state_refresh_ms=0, list_refresh_ms=0, use_cache=False)
     w.set_fullscreen(True)
     w.start()
 
