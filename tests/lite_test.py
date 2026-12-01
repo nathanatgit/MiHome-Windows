@@ -10,9 +10,9 @@ from tests._isolate import isolate
 
 isolate()
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton, QSlider
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSlider
 
 app = QApplication([])
 
@@ -107,6 +107,8 @@ check(len(pills) == 2 and len(tiles) == 1, f"枚举胶囊 {len(pills)} 个、动
 sw = w.overlay.findChildren(Switch)[0]
 sw.click()
 check(not sw.isEnabled(), "写入期间开关置灰")
+check("亮度" in " ".join(x.text() for x in w.overlay.findChildren(QLabel)) and "Brightness" not in " ".join(
+    x.text() for x in w.overlay.findChildren(QLabel)), "中文模式下详情只显示中文")
 check(pump(lambda: sw.isEnabled()) and ("on", sw.isChecked()) in svc.writes, "云端返回后恢复并写入成功")
 pills[0].click()
 check(pump(lambda: ("mode", 0) in svc.writes), "枚举胶囊写入")
@@ -169,6 +171,28 @@ w.btn_theme.click()
 check(w.settings["dark"] and w.dev_grid.bg.name() != bg_before and w.btn_theme.text() == "日间", "切换到夜间模式")
 check(store.load_settings()["dark"] is True, "夜间模式已持久化")
 w.btn_theme.click()
+
+# ---- 语言：英文 / 中文 ----
+from app.lite import i18n
+check(i18n.pick("Switch Status / 开关状态") == "开关状态", "中文模式只取中文")
+w.btn_lang.click()
+check(i18n.lang == "en" and w.btn_lang.text() == "中", "切到英文，按钮变为「中」")
+check(i18n.pick("Switch Status / 开关状态") == "Switch Status", "英文模式只取英文")
+check(w.tab_dev.text() == "Devices" and w.btn_refresh.text() == "Refresh", "界面文字已翻译")
+check(w._room_group.buttons()[0].text() == "All", "房间标签已翻译")
+i = next(i for i, d in enumerate(w.dev_grid.items) if d.online)
+QTest.mouseClick(w.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                 w.dev_grid._card_rect(i).topLeft().toPoint() + QPointF(30, 120).toPoint())
+check(pump(lambda: any("Brightness" in x.text() for x in w.overlay.findChildren(QLabel))), "英文模式下打开详情")
+QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+texts = " ".join(x.text() for x in w.overlay.findChildren(QLabel)) + " ".join(
+    x.text() for x in w.overlay.findChildren(QPushButton))
+check("Brightness" in texts and "亮度" not in texts and "Toggle" in texts and "Auto" in texts and "自动" not in texts,
+      "详情只显示英文（无中文标注）")
+w.overlay.hide()
+check(store.load_settings()["lang"] == "en", "语言已持久化")
+w.btn_lang.click()
+check(i18n.lang == "zh" and w.tab_dev.text() == "设备", "切回中文")
 
 # ---- 全屏中控 ----
 w.set_fullscreen(True)

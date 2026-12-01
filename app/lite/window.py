@@ -15,8 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
-from app.lite import store
+from app.lite import i18n, store
 from app.lite.cards import CardPainter, power_hit
+from app.lite.i18n import tr
 from app.lite.grid import CardGrid, touch_scroll
 from app.lite.qr import render_qr
 from app.lite.sheet import Overlay, open_detail, open_sort
@@ -68,6 +69,7 @@ class LiteWindow(QMainWindow):
         self.settings = store.load_settings()
         self.all_devices: list = []
         self.scenes: list = []
+        i18n.lang = self.settings["lang"]
         self.cp = CardPainter(DARK if self.settings["dark"] else LIGHT)
 
         root = QWidget()
@@ -79,30 +81,32 @@ class LiteWindow(QMainWindow):
         # 顶部：家庭名 + 操作
         bar = QHBoxLayout()
         bar.setContentsMargins(8, 10, 8, 0)
-        self.home_label = QLabel("米家")
+        self.home_label = QLabel()
         self.home_label.setObjectName("home")
-        self.btn_sort = QPushButton("排序")
+        self.btn_sort = QPushButton()
         self.btn_sort.clicked.connect(lambda: open_sort(self.overlay, self.settings, self._sort_changed))
         self.btn_theme = QPushButton()
         self.btn_theme.clicked.connect(self.toggle_dark)
-        self.btn_refresh = QPushButton("刷新")
+        self.btn_refresh = QPushButton()
         self.btn_refresh.clicked.connect(self.refresh)
-        self.btn_full = QPushButton("全屏")
+        self.btn_full = QPushButton()
         self.btn_full.clicked.connect(self.toggle_fullscreen)
-        self.btn_quit = QPushButton("退出")
+        self.btn_quit = QPushButton()
         self.btn_quit.clicked.connect(self.close)
+        self.btn_lang = QPushButton()
+        self.btn_lang.clicked.connect(self.toggle_lang)
         bar.addWidget(self.home_label)
         bar.addStretch(1)
         self._bar_buttons = (self.btn_sort, self.btn_theme, self.btn_refresh)
-        for b in (*self._bar_buttons, self.btn_full, self.btn_quit):
+        for b in (*self._bar_buttons, self.btn_full, self.btn_quit, self.btn_lang):
             bar.addWidget(b)
         col.addLayout(bar)
 
         # 页签：设备 / 自动化
         tabs = QHBoxLayout()
         tabs.setContentsMargins(12, 0, 12, 0)
-        self.tab_dev = QPushButton("设备")
-        self.tab_scn = QPushButton("自动化")
+        self.tab_dev = QPushButton()
+        self.tab_scn = QPushButton()
         grp = QButtonGroup(self)
         for b in (self.tab_dev, self.tab_scn):
             b.setObjectName("ptab")
@@ -126,11 +130,11 @@ class LiteWindow(QMainWindow):
         self.stack = QStackedWidget()
         col.addWidget(self.stack, 1)
 
-        self.login_info = QLabel("正在检查登录状态…")
+        self.login_info = QLabel(tr("正在检查登录状态…"))
         self.login_info.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.login_qr = QLabel()
         self.login_qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.login_retry = QPushButton("重新获取二维码")
+        self.login_retry = QPushButton()
         self.login_retry.clicked.connect(self._begin_login)
         self.login_retry.hide()
         login = QWidget()
@@ -160,6 +164,7 @@ class LiteWindow(QMainWindow):
         self.overlay.setGeometry(root.rect())
         self._root = root
         self._apply_theme()
+        self._retranslate()
         self._set_chrome(False)
 
         # 自动刷新
@@ -180,13 +185,41 @@ class LiteWindow(QMainWindow):
         super().resizeEvent(e)
         self.overlay.setGeometry(self._root.rect())
 
+    # ---------- 语言 ----------
+
+    def _set_home_label(self) -> None:
+        self.home_label.setText(self.all_devices[0].home_name if self.all_devices else tr("米家"))
+
+    def _retranslate(self) -> None:
+        """按当前语言重设所有界面文字，并让卡片缓存失效重绘。"""
+        self.btn_sort.setText(tr("排序"))
+        self.btn_refresh.setText(tr("刷新"))
+        self.btn_quit.setText(tr("退出"))
+        self.btn_full.setText(tr("退出全屏" if self.isFullScreen() else "全屏"))
+        self.btn_theme.setText(tr("日间" if self.settings["dark"] else "夜间"))
+        self.btn_lang.setText("EN" if i18n.lang == "zh" else "中")
+        self.tab_dev.setText(tr("设备"))
+        self.tab_scn.setText(tr("自动化"))
+        self.login_retry.setText(tr("重新获取二维码"))
+        self._set_home_label()
+        self._rebuild_rooms()
+        self.dev_grid.invalidate()
+        self.scn_grid.invalidate()
+
+    def toggle_lang(self) -> None:
+        i18n.lang = self.settings["lang"] = "en" if i18n.lang == "zh" else "zh"
+        store.save_settings(self.settings)
+        self.overlay.hide()
+        self.status.setText("")
+        self._retranslate()
+
     # ---------- 主题 ----------
 
     def _apply_theme(self) -> None:
         dark = self.settings["dark"]
         self.cp.theme = DARK if dark else LIGHT
         self.setStyleSheet(stylesheet(self.cp.theme))
-        self.btn_theme.setText("日间" if dark else "夜间")
+        self.btn_theme.setText(tr("日间" if dark else "夜间"))
         self.overlay.set_theme(self.cp.theme)
         for g in (self.dev_grid, self.scn_grid):
             g.set_bg(self.cp.theme["bg"])
@@ -226,7 +259,7 @@ class LiteWindow(QMainWindow):
     def set_fullscreen(self, on: bool) -> None:
         self.showFullScreen() if on else self.showNormal()
         keep_awake(on)
-        self.btn_full.setText("退出全屏" if on else "全屏")
+        self.btn_full.setText(tr("退出全屏" if on else "全屏"))
         self.btn_quit.setVisible(on and self._in_main)
 
     def toggle_fullscreen(self) -> None:
@@ -248,14 +281,14 @@ class LiteWindow(QMainWindow):
         self.stack.setCurrentIndex(PAGE_LOGIN)
         self.login_retry.hide()
         self.login_qr.clear()
-        self.login_info.setText("正在获取登录二维码…")
+        self.login_info.setText(tr("正在获取登录二维码…"))
 
         def got(data):
             if data is None:  # 本地凭据已自动刷新
                 self._enter_main()
                 return
             self.login_qr.setPixmap(render_qr(data["loginUrl"], 320))
-            self.login_info.setText("请用米家 App 扫码登录")
+            self.login_info.setText(tr("请用米家 App 扫码登录"))
             self._jobs.submit(lambda: self._svc.qr_login_wait(data),
                               lambda _r: self._enter_main(), self._login_failed)
 
@@ -263,7 +296,7 @@ class LiteWindow(QMainWindow):
 
     def _login_failed(self, exc: Exception) -> None:
         self.login_qr.clear()
-        self.login_info.setText(str(exc) or "登录失败")
+        self.login_info.setText(str(exc) or tr("登录失败"))
         self.login_retry.show()
 
     # ---------- 页面 / 数据 ----------
@@ -290,14 +323,13 @@ class LiteWindow(QMainWindow):
 
     def refresh(self) -> None:
         """设备列表 + 场景 + 开关状态 + 图标。"""
-        self.status.setText("正在加载…")
+        self.status.setText(tr("正在加载…"))
         self._jobs.submit(self._svc.list_devices, self._on_devices, self._on_error)
         self._jobs.submit(self._svc.scene_list, self._on_scenes, self._on_error)
 
     def _on_devices(self, devices: list) -> None:
         self.all_devices = devices
-        if devices:
-            self.home_label.setText(devices[0].home_name)
+        self._set_home_label()
         self._devices_changed()
         self.status.setText("")
         self._refresh_states()
@@ -372,7 +404,7 @@ class LiteWindow(QMainWindow):
         for d in self.all_devices:
             k = f"{d.home_name}/{d.room_name}"
             seen.setdefault(k, d.room_name if len(homes) == 1 else f"{d.home_name} {d.room_name}")
-        entries = [("", "全屋")] + list(seen.items())
+        entries = [("", tr("全屋"))] + list(seen.items())
         if self._room_key not in seen:
             self._room_key = ""
         for b in self._room_group.buttons():
@@ -410,7 +442,7 @@ class LiteWindow(QMainWindow):
         s["order"] = store.reslot(base, keys)
         s["sort"] = "custom"
         store.save_settings(s)
-        self.status.setText("已切换为自定义排序")
+        self.status.setText(tr("已切换为自定义排序"))
         self._apply_view()
 
     # ---------- 操作 ----------
@@ -477,5 +509,5 @@ class LiteWindow(QMainWindow):
             self.status.setText(msg)
 
         self._jobs.submit(lambda: self._svc.run_scene(sc),
-                          lambda _r: finish(f"已执行：{sc.name}"),
+                          lambda _r: finish(tr("已执行：") + sc.name),
                           lambda exc: finish(str(exc)), priority=PRIORITY_CONTROL)

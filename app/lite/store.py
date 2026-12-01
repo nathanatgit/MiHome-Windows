@@ -13,7 +13,7 @@ SORT_MODES = [("online", "在线优先"), ("type", "设备类型"), ("state", "�
 
 _SETTINGS = "lite_settings.json"
 _CACHE = "lite_cache.json"
-_DEFAULTS = {"dark": False, "sort": "online", "desc": False, "order": []}
+_DEFAULTS = {"lang": "zh", "dark": False, "sort": "online", "desc": False, "order": []}
 
 
 def _read(name: str):

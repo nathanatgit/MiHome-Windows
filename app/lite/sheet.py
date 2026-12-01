@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 
 from app.core.jobs import PRIORITY_CONTROL
 from app.lite.grid import touch_scroll
+from app.lite import i18n
+from app.lite.i18n import pick, tr
 from app.lite.store import SORT_MODES
 from app.lite.theme import SHEET_ACCENT
 
@@ -239,12 +241,12 @@ def _switch_row(kind: str, text: str, on: bool) -> tuple[QWidget, Switch]:
 # ---------- 排序 ----------
 
 def open_sort(ov: Overlay, settings: dict, apply) -> None:
-    lay = ov.open("排序", tall=False)
+    lay = ov.open(tr("排序"), tall=False)
     sec, v = _section()
     grid = QGridLayout()
     group = QButtonGroup(ov)
     for k, (mode, name) in enumerate(SORT_MODES):
-        b = _pill(name)
+        b = _pill(tr(name))
         b.setChecked(settings["sort"] == mode)
         b.clicked.connect(lambda _c=False, m=mode: (settings.__setitem__("sort", m), apply()))
         group.addButton(b)
@@ -252,7 +254,7 @@ def open_sort(ov: Overlay, settings: dict, apply) -> None:
     v.addLayout(grid)
     lay.addWidget(sec)
     sec2, v2 = _section()
-    row, sw = _switch_row("range", "降序", settings["desc"])
+    row, sw = _switch_row("range", tr("降序"), settings["desc"])
     sw.clicked.connect(lambda c: (settings.__setitem__("desc", c), apply()))
     v2.addWidget(row)
     lay.addWidget(sec2)
@@ -264,10 +266,10 @@ def open_sort(ov: Overlay, settings: dict, apply) -> None:
 def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
     """icon: 设备图标 QPixmap 或 None；state: 当前开关状态或 None；
     on_power(did, new_state): 电源键写入成功后回调，用来同步卡片。"""
-    sub = f"{dev.room_name}" + ("" if state is None else f" | {'已开' if state else '已关'}")
+    sub = f"{dev.room_name}" + ("" if state is None else f" | {tr('已开' if state else '已关')}")
     lay = ov.open(dev.name, sub)
     token = ov.token
-    note = _label("加载中…", "psub")
+    note = _label(tr("加载中…"), "psub")
     note.setAlignment(Qt.AlignmentFlag.AlignCenter)
     lay.addWidget(note)
 
@@ -294,6 +296,8 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
         widget.setEnabled(False)
 
         def done(exc=None):
+            if ov.token != token:  # 弹层已换成别的设备，控件已销毁
+                return
             widget.setEnabled(True)
             if exc is not None and on_error:
                 on_error()
@@ -303,9 +307,12 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
                     lambda _r: done(), done, priority=PRIORITY_CONTROL)
 
     def build(detail, props, stats, vals):
+        nonlocal note
         if not alive():
             return
         ov.clear()
+        note = _label("", "psub")  # 旧的提示标签已随 clear 销毁，重新建一个
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if state is not None:
             lay.addWidget(_hero(dev, icon, state))
         if stats:
@@ -314,7 +321,7 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
         if bools:
             sec, v = _section()
             for p in bools:
-                row, sw = _switch_row("power", p.desc, bool(vals.get(p.name)))
+                row, sw = _switch_row("power", pick(p.desc), bool(vals.get(p.name)))
                 sw.clicked.connect(lambda c, p=p, sw=sw: write(sw, p.name, c, lambda: sw.setChecked(not c)))
                 v.addWidget(row)
             lay.addWidget(sec)
@@ -331,17 +338,18 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
             holder.setLayout(grid)
             lay.addWidget(holder)
         if not (state is not None or stats or props or detail.actions):
-            lay.addWidget(_label("没有可控制的属性", "psub"))
+            lay.addWidget(_label(tr("没有可控制的属性"), "psub"))
         lay.addWidget(note)
         lay.addStretch(1)
-        note.setText("")
 
     def run(action, btn):
         btn.setEnabled(False)
 
         def done(exc=None):
+            if ov.token != token:
+                return
             btn.setEnabled(True)
-            note.setText(str(exc) if exc is not None else f"已执行：{action.desc}")
+            note.setText(str(exc) if exc is not None else tr("已执行：") + pick(action.desc))
 
         jobs.submit(lambda: svc.run_action(dev.did, action.name),
                     lambda _r: done(), done, priority=PRIORITY_CONTROL)
@@ -355,7 +363,7 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
             pic.setPixmap(icon)
             h.addWidget(pic)
         col = QVBoxLayout()
-        status = _label("已开" if state else "已关", "hero")
+        status = _label(tr("已开" if state else "已关"), "hero")
         col.addWidget(status)
         col.addWidget(_label(dev.model, "psub"))
         h.addLayout(col, 1)
@@ -365,17 +373,21 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
         def toggle():
             cur = btn.on
             btn.setEnabled(False)
-            status.setText("请稍候…")
+            status.setText(tr("请稍候…"))
 
             def ok(new):
+                on_power(dev.did, new)  # 云端状态已变，卡片必须同步
+                if ov.token != token:
+                    return
                 btn.on = new
                 btn.setEnabled(True)
-                status.setText("已开" if new else "已关")
-                on_power(dev.did, new)
+                status.setText(tr("已开" if new else "已关"))
 
             def err(exc):
+                if ov.token != token:
+                    return
                 btn.setEnabled(True)
-                status.setText("已开" if cur else "已关")
+                status.setText(tr("已开" if cur else "已关"))
                 note.setText(str(exc))
 
             jobs.submit(lambda: svc.toggle_power(dev.did, cur), ok, err, priority=PRIORITY_CONTROL)
@@ -395,7 +407,7 @@ def _stats(stats, vals) -> QFrame:
         text = "--" if v is None else (f"{v:.2f}".rstrip("0").rstrip(".") if isinstance(v, float) else str(v))
         a = _label(text, "stat")
         a.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        b = _label(p.desc, "psub")
+        b = _label(pick(p.desc), "psub")
         b.setAlignment(Qt.AlignmentFlag.AlignCenter)
         col.addWidget(a)
         col.addWidget(b)
@@ -412,7 +424,7 @@ def _range_card(p, value, write) -> QFrame:
     sec, v = _section()
     head = QHBoxLayout()
     head.addWidget(IconCircle("range"))
-    head.addWidget(_label(p.desc, "row"), 1)
+    head.addWidget(_label(pick(p.desc), "row"), 1)
     num = _label("", "row")
     head.addWidget(num)
     v.addLayout(head)
@@ -431,21 +443,21 @@ def _enum_card(p, value, write) -> QFrame:
     sec, v = _section()
     head = QHBoxLayout()
     head.addWidget(IconCircle("mode"))
-    head.addWidget(_label(p.desc, "row"), 1)
+    head.addWidget(_label(pick(p.desc), "row"), 1)
     v.addLayout(head)
     grid = QGridLayout()
     group = QButtonGroup(sec)
     cur = [value]
     for k, item in enumerate(p.value_list):
-        b = _pill(item.get("desc_zh_cn") or item.get("description") or str(item["value"]))
+        b = _pill((item.get("desc_zh_cn") if i18n.lang == "zh" else None) or pick(item.get("description") or "") or str(item["value"]))
         b.setChecked(item["value"] == value)
         group.addButton(b)
 
-        def pick(_c=False, item=item):
+        def choose(_c=False, item=item):
             prev, cur[0] = cur[0], item["value"]
             write(sec, p.name, item["value"], lambda: _restore(group, p.value_list, prev, cur))
 
-        b.clicked.connect(pick)
+        b.clicked.connect(choose)
         grid.addWidget(b, k // 3, k % 3)
     v.addLayout(grid)
     return sec
@@ -463,7 +475,7 @@ def _tile(action, run) -> QPushButton:
     h = QHBoxLayout(b)
     h.setContentsMargins(20, 0, 16, 0)
     h.addWidget(IconCircle("play"))
-    lb = _label(action.desc, "row")
+    lb = _label(pick(action.desc), "row")
     lb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     h.addWidget(lb, 1)
     b.clicked.connect(lambda: run(action, b))

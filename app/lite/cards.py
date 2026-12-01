@@ -8,6 +8,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
 
+from app.lite.i18n import tr
 from app.lite.theme import ACCENT, BUSY, DIM_ON, INK_ON
 
 CARD_H = 190
@@ -80,11 +81,11 @@ class CardPainter:
             self._power_glyph(p, c, QColor("white") if is_on else QColor(ink))
 
         if not dev.online:
-            status = "离线"
+            status = tr("离线")
         elif state is None:
             status = ""
         else:
-            status = "已开" if state else "已关"
+            status = tr("已开" if state else "已关")
         sub = f"{dev.room_name} | {status}" if status else dev.room_name
         self._texts(p, card, dev.name, sub, ink, dim)
 
@@ -106,7 +107,7 @@ class CardPainter:
             p.setBrush(QColor("white"))
             p.drawPolygon([QPointF(c.x() - 6, c.y() - 9), QPointF(c.x() - 6, c.y() + 9),
                            QPointF(c.x() + 10, c.y())])
-        self._texts(p, card, sc.name, sc.home_name or "手动场景", t["ink_off"], t["dim"])
+        self._texts(p, card, sc.name, sc.home_name or tr("手动场景"), t["ink_off"], t["dim"])
 
     # ---------- 公共部件 ----------
 

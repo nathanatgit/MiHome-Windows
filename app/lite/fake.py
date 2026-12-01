@@ -73,11 +73,11 @@ class FakeService:
         self._wait()
         enum = [{"value": 0, "description": "Auto", "desc_zh_cn": "自动"},
                 {"value": 1, "description": "Sleep", "desc_zh_cn": "睡眠"}]
-        props = [PropInfo("on", "开关", "bool", True, True),
-                 PropInfo("brightness", "亮度", "int", True, True, range=(1, 100, 1)),
-                 PropInfo("mode", "模式", "uint", True, True, value_list=enum),
-                 PropInfo("temp", "温度", "float", True, False)]
-        return DeviceDetail(did, f"设备 {did}", "fake.light.v1", props, [ActionInfo("toggle", "切换")])
+        props = [PropInfo("on", "Switch Status / 开关", "bool", True, True),
+                 PropInfo("brightness", "Brightness / 亮度", "int", True, True, range=(1, 100, 1)),
+                 PropInfo("mode", "Mode / 模式", "uint", True, True, value_list=enum),
+                 PropInfo("temp", "Temperature / 温度", "float", True, False)]
+        return DeviceDetail(did, f"设备 {did}", "fake.light.v1", props, [ActionInfo("toggle", "Toggle / 切换")])
 
     def read_props(self, did, names):
         self._wait()
