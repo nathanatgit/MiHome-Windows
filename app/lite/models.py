@@ -100,6 +100,9 @@ class DeviceModel(QAbstractListModel):
     def set_pressed(self, row: int) -> None:
         _set_pressed(self, row)
 
+    def all_devices(self) -> list:
+        return self._all
+
     def online_dids(self) -> list[str]:
         return [d.did for d in self._all if d.online]
 

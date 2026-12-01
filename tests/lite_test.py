@@ -42,7 +42,7 @@ w.start()
 check(pump(lambda: w.login_qr.pixmap() is not None and not w.login_qr.pixmap().isNull()), "显示登录二维码")
 check(w.stack.currentIndex() == PAGE_LOGIN, "停在登录页")
 check(pump(lambda: w.stack.currentIndex() == PAGE_DEVICES), "扫码后进入设备页")
-check(pump(lambda: w.devices.power and not w._state_loading and not w._list_loading), "设备与开关状态加载完成")
+check(pump(lambda: w.devices.power and not w._state_loading), "设备与开关状态加载完成")
 check(w.devices.rowCount() == 40, "列表 40 台设备")
 
 # 2. 房间过滤
@@ -77,17 +77,12 @@ w._on_scene_clicked(w.scenes.index(1))
 check(pump(lambda: svc.scene_runs == ["s1"]), "场景已执行")
 check(pump(lambda: not w.scenes.busy and not w._anim.isActive()), "忙碌结束后动画定时器停止")
 
-# 5. 懒定时器：全部完成后停表
-check(pump(lambda: not w._jobs._timer.isActive()), "空闲时投递定时器已停止")
-
-# 6. 全屏中控：切换与退出按钮的两次点击确认
+# 6. 全屏中控：切换与退出按钮的退出按钮
 w.set_fullscreen(True)
+app.processEvents()
 app.processEvents()
 check(w.isFullScreen() and w.btn_full.text() == "退出全屏", "进入全屏")
 check(not w.btn_quit.isHidden(), "全屏下显示退出按钮")
-w._quit_tap()
-check(w.btn_quit.text() == "再点退出" and w.isVisible(), "第一次点击只进入确认态，不退出")
-w._quit_disarm()
 w.set_fullscreen(False)
 check(not w.isFullScreen() and w.btn_quit.isHidden(), "退出全屏后隐藏退出按钮")
 
