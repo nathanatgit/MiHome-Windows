@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
 from app.lite import i18n, store
-from app.lite.cards import CardPainter, power_hit
+from app.lite.cards import SIZES, CardPainter, build_quick, power_hit
 from app.lite.i18n import tr
 from app.lite.grid import CardGrid, touch_scroll
 from app.lite.qr import render_qr
@@ -71,6 +71,10 @@ class LiteWindow(QMainWindow):
         self.scenes: list = []
         i18n.lang = self.settings["lang"]
         self.cp = CardPainter(DARK if self.settings["dark"] else LIGHT)
+        self.cp.sizes = self.settings["sizes"]  # 与设置共用同一个 dict，改一处两边同步
+        self._sliding = None       # 正在拖滑块的设备 did（该卡片要实时重绘）
+        self._slide_old = None
+        self._quick_req: set[str] = set()  # 已请求过快捷控件的设备
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -147,8 +151,11 @@ class LiteWindow(QMainWindow):
         self.stack.addWidget(login)
 
         busy = self.cp.busy
-        self.dev_grid = CardGrid(lambda d: d.did, self.cp.draw_device, lambda d: d.did in busy)
+        self.dev_grid = CardGrid(
+            lambda d: d.did, self.cp.draw_device, lambda d: d.did in busy or d.did == self._sliding,
+            span_of=lambda d: SIZES[self.cp.sizes.get(d.did, "small")], slider_at=self._slider_at)
         self.dev_grid.tapped.connect(self._on_device_tap)
+        self.dev_grid.slider_changed.connect(self._on_slider)
         self.dev_grid.reordered.connect(self._on_reordered)
         self.stack.addWidget(self.dev_grid)
         self.scn_grid = CardGrid(lambda s: s.scene_id, self.cp.draw_scene,
@@ -345,6 +352,10 @@ class LiteWindow(QMainWindow):
         rows = [d for d in self.all_devices
                 if not self._room_key or f"{d.home_name}/{d.room_name}" == self._room_key]
         self.dev_grid.set_items(store.sort_devices(rows, self.cp.power, s["sort"], s["desc"], s["order"]))
+        if self._in_main:
+            for d in rows:
+                if d.online and self.cp.sizes.get(d.did, "small") != "small":
+                    self._load_quick(d)
 
     def _refresh_states(self) -> None:
         """只刷开关状态，切小块提交；正在等写结果的设备不被回读覆盖。"""
@@ -364,6 +375,7 @@ class LiteWindow(QMainWindow):
                 store.save_cache(self.all_devices, self.cp.power)
                 self.dev_grid.invalidate()
                 self._apply_view()
+                self._refresh_quick()
 
         def ok(states: dict):
             self.cp.power.update({k: v for k, v in states.items() if k not in self.cp.busy})
@@ -467,12 +479,118 @@ class LiteWindow(QMainWindow):
         dev = self.dev_grid.items[index]
         if not dev.online:
             return
+        r = self.dev_grid._card_rect(index)
+        if self.cp.sizes.get(dev.did, "small") != "small":
+            hit = self.cp.chip_at(dev, r.width(), r.height(), pos)
+            if hit:
+                self._quick_write(dev, *hit)
+                return
         current = self.cp.power.get(dev.did)
-        if current is not None and power_hit(pos, self.dev_grid.cell_w):
+        if current is not None and power_hit(pos, r.width()):
             self._toggle(dev, current)
         else:
             open_detail(self.overlay, self._svc, self._jobs, dev,
-                        self.cp.icons.get(dev.model), current, self._sheet_power)
+                        self.cp.icons.get(dev.model), current, self._sheet_power,
+                        self.cp.sizes.get(dev.did, "small"), lambda k, did=dev.did: self._on_size(did, k))
+
+    # ---------- 大卡片：卡片上的快捷控件 ----------
+
+    def _on_size(self, did: str, size: str) -> None:
+        """详情里改卡片大小：按设备保存，重排网格，需要时加载快捷控件。"""
+        if size == "small":
+            self.cp.sizes.pop(did, None)
+        else:
+            self.cp.sizes[did] = size
+        store.save_settings(self.settings)
+        self._apply_view()
+        self.dev_grid.invalidate(did)
+
+    def _load_quick(self, dev) -> None:
+        """后台读一次设备规格和当前值，得到大卡片上要显示的控件。"""
+        if dev.did in self._quick_req:
+            return
+        self._quick_req.add(dev.did)
+
+        def job():
+            qs = build_quick(self._svc.device_detail(dev.did))
+            vals = self._svc.read_props(dev.did, [q.name for q in qs]) if qs else {}
+            for q in qs:
+                q.value = vals.get(q.name)
+            return qs
+
+        def ok(qs):
+            self.cp.quick[dev.did] = qs
+            self.dev_grid.invalidate(dev.did)
+
+        def err(exc):
+            self._quick_req.discard(dev.did)  # 下次视图刷新时重试
+            self._on_error(exc)
+
+        self._jobs.submit(job, ok, err)
+
+    def _refresh_quick(self) -> None:
+        for d in self.all_devices:
+            qs = self.cp.quick.get(d.did)
+            if not qs or not d.online or self.cp.sizes.get(d.did, "small") == "small":
+                continue
+
+            def ok(vals, did=d.did, qs=qs):
+                if self._sliding == did:
+                    return
+                for q in qs:
+                    if (did, q.name) not in self.cp.ctl_busy:
+                        q.value = vals.get(q.name)
+                self.dev_grid.invalidate(did)
+
+            self._jobs.submit(lambda did=d.did, qs=qs: self._svc.read_props(did, [q.name for q in qs]), ok)
+
+    def _slider_at(self, index: int, pos):
+        dev = self.dev_grid.items[index]
+        if not dev.online or self.cp.sizes.get(dev.did, "small") == "small":
+            return None
+        r = self.dev_grid._card_rect(index)
+        hit = self.cp.slider_at(dev, r.width(), r.height(), pos)
+        return None if hit is None or (dev.did, hit[0].name) in self.cp.ctl_busy else hit
+
+    def _on_slider(self, index: int, q, ratio: float, final: bool) -> None:
+        """拖卡片里的滑块：过程中实时显示，松手后才写入云端（写入期间该控件变淡）。"""
+        dev = self.dev_grid.items[index]
+        n = max(1, round((q.hi - q.lo) / q.step))
+        val = q.lo + round(ratio * n) * q.step
+        if q.ptype != "float":
+            val = int(val)
+        if self._sliding is None:
+            self._sliding, self._slide_old = dev.did, q.value
+        q.value = val
+        if not final:
+            self.dev_grid.update_key(dev.did)
+            return
+        self._sliding = None
+        self._quick_write(dev, q, val, old=self._slide_old)
+
+    def _quick_write(self, dev, q, value, old=None) -> None:
+        key = (dev.did, q.name)
+        if key in self.cp.ctl_busy:
+            return
+        old = q.value if old is None else old
+        self.cp.ctl_busy.add(key)
+        self.dev_grid.invalidate(dev.did)
+
+        def done():
+            self.cp.ctl_busy.discard(key)
+            self.dev_grid.invalidate(dev.did)
+
+        def ok(_r):
+            q.value = value
+            done()
+
+        def err(exc):
+            q.value = old
+            done()
+            self.status.setText(f"{dev.name}：{exc}")
+
+        self._jobs.submit(lambda: self._svc.write_prop(dev.did, q.name, value),
+                          ok, err, priority=PRIORITY_CONTROL)
 
     def _sheet_power(self, did: str, new_state: bool) -> None:
         """详情里的电源键写入成功后，同步卡片。"""

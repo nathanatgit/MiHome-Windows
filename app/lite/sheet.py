@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from app.core.jobs import PRIORITY_CONTROL
 from app.lite.grid import touch_scroll
 from app.lite import i18n
-from app.lite.i18n import pick, tr
+from app.lite.i18n import opt_label, pick, tr
 from app.lite.store import SORT_MODES
 from app.lite.theme import SHEET_ACCENT
 
@@ -288,9 +288,10 @@ def open_sort(ov: Overlay, settings: dict, apply) -> None:
 
 # ---------- 设备详情 ----------
 
-def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
+def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power, size="small", on_size=None) -> None:
     """icon: 设备图标 QPixmap 或 None；state: 当前开关状态或 None；
-    on_power(did, new_state): 电源键写入成功后回调，用来同步卡片。"""
+    on_power(did, new_state): 电源键写入成功后回调，用来同步卡片；
+    size / on_size(key): 当前卡片大小（small/wide/large）与修改回调。"""
     sub = f"{dev.room_name}" + ("" if state is None else f" | {tr('已开' if state else '已关')}")
     lay = ov.open(dev.name, sub)
     token = ov.token
@@ -342,6 +343,8 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
             lay.addWidget(_hero(dev, icon, state))
         if stats:
             lay.addWidget(_stats(stats, vals))
+        if on_size:
+            lay.addWidget(_size_card(size, on_size))
         bools = [p for p in props if p.type == "bool" and not p.value_list]
         if bools:
             sec, v = _section()
@@ -424,6 +427,24 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
     jobs.submit(lambda: svc.device_detail(dev.did), got_detail, fail, priority=PRIORITY_CONTROL)
 
 
+def _size_card(size: str, on_size) -> QFrame:
+    sec, v = _section()
+    head = QHBoxLayout()
+    head.addWidget(IconCircle("mode"))
+    head.addWidget(_label(tr("卡片大小"), "row"), 1)
+    v.addLayout(head)
+    row = QHBoxLayout()
+    group = QButtonGroup(sec)
+    for key, name in (("small", "标准"), ("wide", "宽"), ("large", "大")):
+        b = _pill(tr(name))
+        b.setChecked(size == key)
+        group.addButton(b)
+        b.clicked.connect(lambda _c=False, k=key: on_size(k))
+        row.addWidget(b)
+    v.addLayout(row)
+    return sec
+
+
 def _stats(stats, vals) -> QFrame:
     sec, _ = _section()
     h = QHBoxLayout()
@@ -476,7 +497,7 @@ def _enum_card(p, value, write, avail: int) -> QFrame:
     cur = [value]
     pills = []
     for item in p.value_list:
-        b = _pill((item.get("desc_zh_cn") if i18n.lang == "zh" else None) or pick(item.get("description") or "") or str(item["value"]))
+        b = _pill(opt_label(item))
         b.ensurePolished()
         b.setChecked(item["value"] == value)
         group.addButton(b)

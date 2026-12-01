@@ -13,7 +13,7 @@ SORT_MODES = [("online", "在线优先"), ("type", "设备类型"), ("state", "�
 
 _SETTINGS = "lite_settings.json"
 _CACHE = "lite_cache.json"
-_DEFAULTS = {"lang": "zh", "dark": False, "sort": "online", "desc": False, "order": []}
+_DEFAULTS = {"lang": "zh", "dark": False, "sort": "online", "desc": False, "order": [], "sizes": {}}
 
 
 def _read(name: str):
@@ -28,7 +28,9 @@ def _write(name: str, data) -> None:
 
 
 def load_settings() -> dict:
-    return {**_DEFAULTS, **(_read(_SETTINGS) or {})}
+    s = {**_DEFAULTS, **(_read(_SETTINGS) or {})}
+    s["order"], s["sizes"] = list(s["order"]), dict(s["sizes"])  # 不与默认值共用同一个对象
+    return s
 
 
 def save_settings(s: dict) -> None:

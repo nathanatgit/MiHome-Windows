@@ -103,14 +103,14 @@ check(w.overlay.isVisible(), "点卡片主体弹出详情")
 check(pump(lambda: any(isinstance(x, QSlider) for x in w.overlay.findChildren(QSlider))), "详情生成了数值滑块")
 pills = [x for x in w.overlay.findChildren(QPushButton) if x.objectName() == "pill"]
 tiles = [x for x in w.overlay.findChildren(QPushButton) if x.objectName() == "tile"]
-check(len(pills) == 2 and len(tiles) == 1, f"枚举胶囊 {len(pills)} 个、动作瓷砖 {len(tiles)} 个")
+check(len(pills) == 5 and len(tiles) == 1, f"枚举胶囊 2 + 卡片大小 3 = {len(pills)} 个、动作瓷砖 {len(tiles)} 个")
 sw = w.overlay.findChildren(Switch)[0]
 sw.click()
 check(not sw.isEnabled(), "写入期间开关置灰")
 check("亮度" in " ".join(x.text() for x in w.overlay.findChildren(QLabel)) and "Brightness" not in " ".join(
     x.text() for x in w.overlay.findChildren(QLabel)), "中文模式下详情只显示中文")
 check(pump(lambda: sw.isEnabled()) and ("on", sw.isChecked()) in svc.writes, "云端返回后恢复并写入成功")
-pills[0].click()
+pills[3].click()
 check(pump(lambda: ("mode", 0) in svc.writes), "枚举胶囊写入")
 tiles[0].click()
 check(pump(lambda: ("action", "toggle") in svc.writes), "动作瓷砖执行")
@@ -153,6 +153,79 @@ check(w.overlay.panel.width() <= 660 and hbar().maximum() == 0, "窗口变窄时
 w.resize(1000, 700)
 del svc.device_detail
 w.overlay.hide()
+
+# ---- 大卡片：更大的网格，卡片里直接显示控件 ----
+from app.lite.cards import CARD_H, SIZES
+
+w.overlay.hide()
+g = w.dev_grid
+g._set_offset(0)
+dev = next(d for d in g.items if d.online)
+
+
+def idx_of(did):
+    return next(i for i, d in enumerate(g.items) if d.did == did)
+
+
+def no_overlap():
+    rects = [g._card_rect(i) for i in range(len(g.items))]
+    inside = all(r.left() >= 0 and r.right() <= g.width() + 1 for r in rects)
+    clash = any(a.intersects(b.adjusted(2, 2, -2, -2)) for i, a in enumerate(rects) for b in rects[i + 1:])
+    return inside and not clash
+
+
+check(g._card_rect(idx_of(dev.did)).width() == g.cell_w, "默认是标准卡片")
+w._on_size(dev.did, "wide")
+r = g._card_rect(idx_of(dev.did))
+check(r.width() == 2 * g.cell_w and r.height() == CARD_H, "宽卡片占 2 列 1 行")
+check(no_overlap(), "宽卡片与其它卡片不重叠，都在网格范围内")
+w._on_size(dev.did, "large")
+r = g._card_rect(idx_of(dev.did))
+check(r.width() == 2 * g.cell_w and r.height() == 2 * CARD_H, "大卡片占 2 列 2 行")
+check(no_overlap(), "大卡片与其它卡片不重叠")
+check(store.load_settings()["sizes"].get(dev.did) == "large", "卡片大小已持久化")
+check(pump(lambda: dev.did in w.cp.quick), "大卡片后台加载了快捷控件")
+check([q.kind for q in w.cp.quick[dev.did]] == ["range", "enum"], "快捷控件：滑块 + 枚举（主电源开关不重复）")
+check(len(w.cp.quick_rows(dev, r.width(), r.height())) == 2, "大卡片能放下 2 行控件")
+w._on_size(dev.did, "wide")
+r = g._card_rect(idx_of(dev.did))
+check(len(w.cp.quick_rows(dev, r.width(), r.height())) == 1, "宽卡片只放 1 行控件")
+w._on_size(dev.did, "large")
+r = g._card_rect(idx_of(dev.did))
+rows = w.cp.quick_rows(dev, r.width(), r.height())
+top = g._card_rect(idx_of(dev.did)).topLeft().toPoint()
+
+# 点卡片里的枚举胶囊：写入属性
+q_enum, row = rows[1]
+chip = next(c for c in w.cp.chips(q_enum, row) if not c[2])  # 未选中的那个
+QTest.mouseClick(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                 top + chip[0].center().toPoint())
+check((dev.did, q_enum.name) in w.cp.ctl_busy, "点胶囊后该控件进入等待（变淡）")
+check(q_enum.value != chip[3], "云端返回前胶囊选中状态不变")
+check(pump(lambda: ("mode", chip[3]) in svc.writes and not w.cp.ctl_busy), "胶囊写入完成")
+check(q_enum.value == chip[3], "云端返回后选中状态更新")
+
+# 在卡片里拖滑块：过程中不滚动，松手才写入
+q_rng, row = rows[0]
+track = w.cp._slider_geom(row)[1]
+off0 = g._off
+y = int(top.y() + track.center().y())
+x1, x2 = int(top.x() + track.left() + track.width() * 0.25), int(top.x() + track.left() + track.width() * 0.75)
+n_writes = len(svc.writes)
+QTest.mousePress(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(x1, y).toPoint())
+QTest.mouseMove(g, QPointF(x2, y - 30).toPoint())
+check(g._state == "slider" and w._sliding == dev.did, "按在滑块上进入拖滑块状态")
+check(len(svc.writes) == n_writes, "拖动过程中不写云端")
+QTest.mouseRelease(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(x2, y - 30).toPoint())
+check(pump(lambda: len(svc.writes) > n_writes and not w.cp.ctl_busy), "松手后写入一次")
+name, val = svc.writes[-1]
+check(name == "brightness" and 74 <= val <= 76, f"滑块值约 75（{val}）")
+check(g._off == off0 and q_rng.value == val, "拖滑块没有滚动卡片，数值已更新")
+
+# 恢复标准大小
+w._on_size(dev.did, "small")
+check(g._card_rect(idx_of(dev.did)).width() == g.cell_w and no_overlap(), "改回标准后恢复布局")
+check(dev.did not in store.load_settings()["sizes"], "标准大小不占设置")
 
 # ---- 自动化页 ----
 w.tab_scn.click()

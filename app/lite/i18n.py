@@ -14,7 +14,7 @@ EN = {
     "降序": "Descending",
     "已开": "On", "已关": "Off", "离线": "Offline", "手动场景": "Manual scene",
     "正在加载…": "Loading…", "加载中…": "Loading…", "请稍候…": "Please wait…",
-    "已执行：": "Done: ", "已切换为自定义排序": "Switched to custom order",
+    "已执行：": "Done: ", "卡片大小": "Card size", "标准": "Standard", "宽": "Wide", "大": "Large", "已切换为自定义排序": "Switched to custom order",
     "没有可控制的属性": "Nothing to control",
     "正在检查登录状态…": "Checking sign-in…", "正在获取登录二维码…": "Getting QR code…",
     "请用米家 App 扫码登录": "Scan with the Mi Home app to sign in",
@@ -37,3 +37,9 @@ def pick(text: str) -> str:
         return text or ""
     want = [p for p in parts if _has_cjk(p) == (lang == "zh")]
     return (want or parts)[0]
+
+
+def opt_label(item: dict) -> str:
+    """枚举选项的显示文字：中文模式优先 desc_zh_cn，否则从 description 取当前语言一边。"""
+    return ((item.get("desc_zh_cn") if lang == "zh" else None)
+            or pick(item.get("description") or "") or str(item["value"]))
