@@ -183,12 +183,15 @@ class CardGrid(QWidget):
         p = QPainter(self)
         rect = e.rect()
         p.fillRect(rect, self.bg)
+        off, top, bottom = round(self._off), rect.top(), rect.bottom()
         for i, item in enumerate(self.items):
             if i == self._drag_i:
                 continue  # 被拖动的卡片留空位，影子单独画
-            cr = self._card_rect(i)
-            if cr.bottom() < rect.top() or cr.top() > rect.bottom():
+            r, _c, rs, _cs = self._pos[i]
+            y = r * CARD_H - off  # 先用整数判断可见性，屏幕外的卡片不构造矩形（Atom 上 Python 开销不小）
+            if y + rs * CARD_H < top or y > bottom:
                 continue
+            cr = self._card_rect(i)
             w, h = int(cr.width()), int(cr.height())
             if i == self._pressed or self._live(item):
                 p.save()
