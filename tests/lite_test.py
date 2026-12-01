@@ -119,6 +119,41 @@ hero = w.overlay.findChildren(PowerButton)
 check(len(hero) == 1, "详情顶部有大电源键")
 w.overlay.hide()
 
+# ---- 弹层宽度：在最小值与最大值之间随内容自适应，不需要左右滑动 ----
+from app.core.models import DeviceDetail, PropInfo
+
+def open_with(detail):
+    svc.device_detail = lambda did: detail
+    w.overlay.hide()
+    j = next(j for j, d in enumerate(w.dev_grid.items) if d.online)
+    QTest.mouseClick(w.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     w.dev_grid._card_rect(j).topLeft().toPoint() + QPointF(30, 120).toPoint())
+    pump(lambda: False, 0.4)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    pump(lambda: False, 0.1)
+
+def wide(label, n_opts=6):
+    enum = [{"value": k, "description": f"Option {k}", "desc_zh_cn": "名称比较长的选项" + str(k)} for k in range(n_opts)]
+    props = [PropInfo(f"sw{k}", f"{label}{k}", "bool", True, True) for k in range(3)]
+    props.append(PropInfo("m", "模式", "uint", True, True, value_list=enum))
+    return DeviceDetail("1", "x", "m", props, [])
+
+hbar = w.overlay.scroll.horizontalScrollBar
+open_with(wide("开关", 2))
+check(w.overlay.panel.width() == 520 and hbar().maximum() == 0, f"内容窄：用最小宽度 520（{w.overlay.panel.width()}）")
+open_with(wide("这是一个名字比较长的指示灯开关设置项", 6))
+pw = w.overlay.panel.width()
+check(520 < pw <= w.overlay.max_width() and hbar().maximum() == 0, f"内容较宽：弹层自动变宽（{pw}），无需左右滑动")
+open_with(wide("这是一个名字特别特别特别长的指示灯亮度渐变开关设置项目名称" * 3, 6))
+check(w.overlay.panel.width() == w.overlay.max_width() and hbar().maximum() == 0,
+      f"内容超宽：用满最大宽度并折行（{w.overlay.panel.width()}），无需左右滑动")
+w.resize(700, 700)
+pump(lambda: False, 0.2)
+check(w.overlay.panel.width() <= 660 and hbar().maximum() == 0, "窗口变窄时弹层不超出窗口")
+w.resize(1000, 700)
+del svc.device_detail
+w.overlay.hide()
+
 # ---- 自动化页 ----
 w.tab_scn.click()
 check(w.stack.currentIndex() == PAGE_SCENES and len(w.scn_grid.items) == 4, "自动化页显示 4 个场景")

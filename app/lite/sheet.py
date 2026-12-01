@@ -25,6 +25,7 @@ from app.lite.i18n import pick, tr
 from app.lite.store import SORT_MODES
 from app.lite.theme import SHEET_ACCENT
 
+MIN_W, MAX_W = 520, 1000  # 弹层宽度范围（逻辑像素），在其间随内容自适应
 COLORS: dict = {}  # 当前主题，由 Overlay.set_theme 写入，自绘控件读取
 
 
@@ -122,6 +123,7 @@ class Overlay(QWidget):
         super().__init__(parent)
         self.setObjectName("overlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._pw = MIN_W
         self.token = 0  # 每次打开自增，作废上一次未返回的异步回调
         self.panel = QFrame(self)
         self.panel.setObjectName("panel")
@@ -157,7 +159,9 @@ class Overlay(QWidget):
         body.setObjectName("pbody")
         self.lay = QVBoxLayout(body)
         self.lay.setSpacing(12)
+        self.lay.setContentsMargins(0, 0, 0, 0)
         scroll.setWidget(body)
+        self.scroll = scroll
         col.addWidget(scroll, 1)
         self._tall = True
         self.hide()
@@ -173,6 +177,7 @@ class Overlay(QWidget):
         self.subtitle.setText(subtitle)
         self.subtitle.setVisible(bool(subtitle))
         self._tall = tall
+        self._pw = MIN_W
         self._place()
         self.show()
         self.raise_()
@@ -181,9 +186,29 @@ class Overlay(QWidget):
     def clear(self) -> None:
         _drop(self.lay)
 
+    def max_width(self) -> int:
+        return min(self.width() - 40, MAX_W)
+
+    def fit(self) -> None:
+        """内容建好后调用：宽度在最小值与最大值之间随内容自适应。
+        内容再宽也放不下时，用满最大宽度并让文字折行，避免左右滑动。"""
+        maxw = self.max_width()
+        for child in self.panel.findChildren(QWidget):
+            child.ensurePolished()  # 样式（字号、内边距）生效后再量，否则会量小
+            child.show()  # 新建的子控件要到下一轮事件循环才显示，未显示的控件布局当作空，会量成 0
+        self.lay.invalidate()
+        need = lambda: self.lay.totalMinimumSize().width() + 36  # noqa: E731  36 = 面板左右内边距
+        if need() > maxw:
+            for lb in self.panel.findChildren(QLabel):
+                lb.setWordWrap(True)
+            self._pw = maxw
+        else:
+            self._pw = max(MIN_W, need())
+        self._place()
+
     def _place(self) -> None:
         w, h = self.width(), self.height()
-        pw = max(520, min(int(w * 0.42), 760, w - 40))
+        pw = min(self._pw, w - 40)
         ph = min(h - 40, 1100) if self._tall else min(h - 40, 470)
         self.panel.setGeometry((w - pw) // 2, (h - ph) // 2, pw, ph)
 
@@ -327,7 +352,7 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
             lay.addWidget(sec)
         for p in props:
             if p.value_list:
-                lay.addWidget(_enum_card(p, vals.get(p.name), write))
+                lay.addWidget(_enum_card(p, vals.get(p.name), write, ov.max_width() - 76))
             elif p.type != "bool" and p.range:
                 lay.addWidget(_range_card(p, vals.get(p.name), write))
         if detail.actions:
@@ -341,6 +366,7 @@ def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power) -> None:
             lay.addWidget(_label(tr("没有可控制的属性"), "psub"))
         lay.addWidget(note)
         lay.addStretch(1)
+        ov.fit()
 
     def run(action, btn):
         btn.setEnabled(False)
@@ -409,6 +435,7 @@ def _stats(stats, vals) -> QFrame:
         a.setAlignment(Qt.AlignmentFlag.AlignCenter)
         b = _label(pick(p.desc), "psub")
         b.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        b.setWordWrap(True)
         col.addWidget(a)
         col.addWidget(b)
         h.addLayout(col, 1)
@@ -439,17 +466,18 @@ def _range_card(p, value, write) -> QFrame:
     return sec
 
 
-def _enum_card(p, value, write) -> QFrame:
+def _enum_card(p, value, write, avail: int) -> QFrame:
     sec, v = _section()
     head = QHBoxLayout()
     head.addWidget(IconCircle("mode"))
     head.addWidget(_label(pick(p.desc), "row"), 1)
     v.addLayout(head)
-    grid = QGridLayout()
     group = QButtonGroup(sec)
     cur = [value]
-    for k, item in enumerate(p.value_list):
+    pills = []
+    for item in p.value_list:
         b = _pill((item.get("desc_zh_cn") if i18n.lang == "zh" else None) or pick(item.get("description") or "") or str(item["value"]))
+        b.ensurePolished()
         b.setChecked(item["value"] == value)
         group.addButton(b)
 
@@ -458,7 +486,13 @@ def _enum_card(p, value, write) -> QFrame:
             write(sec, p.name, item["value"], lambda: _restore(group, p.value_list, prev, cur))
 
         b.clicked.connect(choose)
-        grid.addWidget(b, k // 3, k % 3)
+        pills.append(b)
+    # 每行放几个：按最宽的胶囊和可用宽度算，最多 3 列，放不下就减列
+    wmax = max((b.sizeHint().width() + 6 for b in pills), default=0)
+    grid = QGridLayout()
+    cols = next((n for n in (3, 2) if n * wmax + (n - 1) * grid.spacing() <= avail), 1)
+    for k, b in enumerate(pills):
+        grid.addWidget(b, k // cols, k % cols)
     v.addLayout(grid)
     return sec
 
