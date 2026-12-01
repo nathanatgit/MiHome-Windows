@@ -1,26 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # MiHome-Windows: 米家设备的 Windows 桌面控制端
 # Copyright (C) 2026 MiHome-Windows contributors
-"""Lite 主窗口：登录页 + 设备页 + 场景页，全部为普通 QWidget，无特效。
+"""Lite 主窗口：参照米家平板版的布局——顶部家庭名与操作、房间标签、场景胶囊、设备卡片网格。
 
 service 为鸭子类型（MijiaService 或 FakeService）。
-开关不做乐观更新：点下后该行转圈，云端返回后才改状态。
+开关不做乐观更新：点下后该卡片电源键位置转圈，云端返回后才改状态。
 """
 
 import dataclasses
 import json
 
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QHBoxLayout, QLabel,
-    QMainWindow, QPushButton, QScrollArea, QScroller, QScrollerProperties,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton,
+    QScrollArea, QScroller, QScrollerProperties, QStackedWidget, QVBoxLayout,
+    QWidget,
 )
 
 from app.core import _json_store
-from app.core.jobs import PRIORITY_CONTROL, JobExecutor
+from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
 from app.core.models import DeviceInfo
-from app.lite.models import DeviceModel, RowDelegate, SceneModel, TouchListView
+from app.lite.models import CardDelegate, CardView, DeviceModel
 from app.lite.qr import render_qr
 from app.lite.winutil import keep_awake
 
@@ -30,18 +31,20 @@ STATE_CHUNK = 8             # 小块提交，用户操作可在块间插队
 _CACHE_FILE = "lite_cache.json"
 
 STYLE = """
-QWidget { background: #1e2125; color: #f0f0f0; font-family: "Microsoft YaHei UI"; font-size: 15px; }
-QPushButton { background: #2a2e33; border: none; padding: 0 18px; min-height: 52px; min-width: 64px; }
-QPushButton:checked { background: #3a6ea5; }
-QPushButton:pressed { background: #4a5057; }
-QLabel#status { color: #9aa0a6; font-size: 13px; padding: 4px 12px; }
-QListView { border: none; }
-QScrollBar:vertical { width: 6px; background: transparent; }
-QScrollBar::handle:vertical { background: #4a5057; min-height: 40px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QWidget { background: #9ab88e; color: #1d2b22; font-family: "Microsoft YaHei UI"; font-size: 15px; }
+QLabel#home { font-size: 28px; padding-left: 12px; }
+QLabel#status { color: #4d6a45; font-size: 13px; padding: 4px 16px; }
+QPushButton { background: transparent; border: none; padding: 0 16px; min-height: 48px; }
+QPushButton:pressed { background: rgba(0,0,0,30); }
+QPushButton#tab { color: #5a7852; font-size: 17px; border-bottom: 3px solid transparent; }
+QPushButton#tab:checked { color: #1d2b22; font-weight: bold; border-bottom: 3px solid #1d2b22; }
+QPushButton#chip { background: #e6ede3; border-radius: 24px; padding: 0 22px; margin: 4px 4px; }
+QPushButton#chip:pressed { background: #cfd9cb; }
+QPushButton#chip:disabled { color: #6b786f; }
+QAbstractScrollArea { background: transparent; }
 """
 
-PAGE_LOGIN, PAGE_DEVICES, PAGE_SCENES = 0, 1, 2
+PAGE_LOGIN, PAGE_DEVICES = 0, 1
 
 
 def _touch_scroll(viewport) -> None:
@@ -51,6 +54,30 @@ def _touch_scroll(viewport) -> None:
     props.setScrollMetric(QScrollerProperties.ScrollMetric.DragStartDistance, 0.002)
     props.setScrollMetric(QScrollerProperties.ScrollMetric.MousePressEventDelay, 0.0)
     sc.setScrollerProperties(props)
+
+
+def _strip(height: int):
+    """横向可触摸滚动的按钮条，返回 (滚动区, 布局)。"""
+    sa = QScrollArea()
+    sa.setFixedHeight(height)
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QScrollArea.Shape.NoFrame)
+    sa.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    _touch_scroll(sa.viewport())
+    host = QWidget()
+    lay = QHBoxLayout(host)
+    lay.setContentsMargins(12, 0, 12, 0)
+    lay.setSpacing(4)
+    sa.setWidget(host)
+    return sa, lay
+
+
+def _clear(lay) -> None:
+    while lay.count():
+        item = lay.takeAt(0)
+        if item.widget():
+            item.widget().deleteLater()
 
 
 def _load_cache():
@@ -79,9 +106,9 @@ class LiteWindow(QMainWindow):
         self._state_loading = False
         self._room_key = ""
         self._in_main = False
-
+        self.scenes: list = []
+        self.scene_busy: set[str] = set()
         self.devices = DeviceModel(self)
-        self.scenes = SceneModel(self)
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -89,48 +116,32 @@ class LiteWindow(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
 
-        # 顶栏
-        bar = QHBoxLayout()
-        bar.setContentsMargins(8, 8, 8, 4)
-        self.tab_dev = QPushButton("设备")
-        self.tab_scn = QPushButton("场景")
-        grp = QButtonGroup(self)
-        for b in (self.tab_dev, self.tab_scn):
-            b.setCheckable(True)
-            grp.addButton(b)
-        self.tab_dev.setChecked(True)
-        self.tab_dev.clicked.connect(lambda: self._show_page(PAGE_DEVICES))
-        self.tab_scn.clicked.connect(lambda: self._show_page(PAGE_SCENES))
+        # 顶部：家庭名 + 操作
+        self.header = QWidget()
+        bar = QHBoxLayout(self.header)
+        bar.setContentsMargins(8, 10, 8, 0)
+        self.home_label = QLabel("米家")
+        self.home_label.setObjectName("home")
         self.btn_refresh = QPushButton("刷新")
         self.btn_refresh.clicked.connect(self.refresh)
         self.btn_full = QPushButton("全屏")
         self.btn_full.clicked.connect(self.toggle_fullscreen)
         self.btn_quit = QPushButton("退出")
         self.btn_quit.clicked.connect(self.close)
-        for w in (self.tab_dev, self.tab_scn):
-            bar.addWidget(w)
+        bar.addWidget(self.home_label)
         bar.addStretch(1)
-        for w in (self.btn_refresh, self.btn_full, self.btn_quit):
-            bar.addWidget(w)
-        col.addLayout(bar)
+        for b in (self.btn_refresh, self.btn_full, self.btn_quit):
+            bar.addWidget(b)
+        col.addWidget(self.header)
 
-        # 房间筛选条（横向滚动）
-        self.room_scroll = QScrollArea()
-        self.room_scroll.setFixedHeight(66)
-        self.room_scroll.setWidgetResizable(True)
-        self.room_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.room_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.room_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        _touch_scroll(self.room_scroll.viewport())
-        host = QWidget()
-        self._room_lay = QHBoxLayout(host)
-        self._room_lay.setContentsMargins(8, 4, 8, 4)
-        self._room_lay.setSpacing(6)
-        self.room_scroll.setWidget(host)
+        # 房间标签、场景胶囊
+        self.room_scroll, self._room_lay = _strip(56)
         self._room_group = QButtonGroup(self)
         col.addWidget(self.room_scroll)
+        self.scene_scroll, self._scene_lay = _strip(60)
+        col.addWidget(self.scene_scroll)
 
-        # 页面
+        # 页面：登录 / 设备卡片
         self.stack = QStackedWidget()
         col.addWidget(self.stack, 1)
 
@@ -150,10 +161,12 @@ class LiteWindow(QMainWindow):
         lv.addStretch(1)
         self.stack.addWidget(login)
 
-        self.dev_view = self._make_view(self.devices, RowDelegate(devices=self.devices))
+        self.dev_view = CardView()
+        self.dev_view.setModel(self.devices)
+        self.dev_view.setItemDelegate(CardDelegate(self.dev_view, self.devices))
+        _touch_scroll(self.dev_view.viewport())
         self.dev_view.clicked.connect(self._on_device_clicked)
-        self.scn_view = self._make_view(self.scenes, RowDelegate(scenes=self.scenes))
-        self.scn_view.clicked.connect(self._on_scene_clicked)
+        self.stack.addWidget(self.dev_view)
 
         self.status = QLabel("")
         self.status.setObjectName("status")
@@ -171,22 +184,9 @@ class LiteWindow(QMainWindow):
             self._list_timer.timeout.connect(self.refresh)
             self._list_timer.start()
 
-        # 转圈动画：只重绘忙碌的行，无忙碌行时停止
+        # 转圈动画：只重绘忙碌的卡片，无忙碌项时停止
         self._anim = QTimer(self, interval=80)
         self._anim.timeout.connect(self._anim_tick)
-
-    def _make_view(self, model, delegate) -> TouchListView:
-        v = TouchListView()
-        v.setModel(model)
-        v.setItemDelegate(delegate)
-        v.setUniformItemSizes(True)
-        v.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        v.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        v.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        v.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        _touch_scroll(v.viewport())
-        self.stack.addWidget(v)
-        return v
 
     # ---------- 生命周期 / 全屏 ----------
 
@@ -260,32 +260,30 @@ class LiteWindow(QMainWindow):
     def _enter_main(self, refresh: bool = True) -> None:
         self._in_main = True
         self._set_chrome(True)
-        self._show_page(PAGE_DEVICES)
+        self.stack.setCurrentIndex(PAGE_DEVICES)
         if refresh:
             self.refresh()
 
     def _set_chrome(self, on: bool) -> None:
-        for w in (self.tab_dev, self.tab_scn, self.btn_refresh):
-            w.setVisible(on)
-        self.room_scroll.setVisible(on and self.stack.currentWidget() is self.dev_view)
+        self.btn_refresh.setVisible(on)
+        self.room_scroll.setVisible(on)
+        self.scene_scroll.setVisible(on and bool(self.scenes))
         self.btn_quit.setVisible(on and self.isFullScreen())
 
-    def _show_page(self, page: int) -> None:
-        self.stack.setCurrentIndex(page)
-        self.room_scroll.setVisible(page == PAGE_DEVICES)
-        (self.tab_dev if page == PAGE_DEVICES else self.tab_scn).setChecked(True)
-
     def refresh(self) -> None:
-        """设备列表 + 场景 + 开关状态。"""
+        """设备列表 + 场景 + 开关状态 + 图标。"""
         self.status.setText("正在加载…")
         self._jobs.submit(self._svc.list_devices, self._on_devices, self._on_error)
-        self._jobs.submit(self._svc.scene_list, self.scenes.set_scenes, self._on_error)
+        self._jobs.submit(self._svc.scene_list, self._on_scenes, self._on_error)
 
     def _on_devices(self, devices: list) -> None:
         self.devices.set_devices(devices)
+        if devices:
+            self.home_label.setText(devices[0].home_name)
         self._rebuild_rooms()
         self.status.setText("")
         self._refresh_states()
+        self._load_icons(devices)
 
     def _refresh_states(self) -> None:
         """只刷开关状态，切小块提交；正在等写结果的设备不被回读覆盖。"""
@@ -316,22 +314,37 @@ class LiteWindow(QMainWindow):
         for c in chunks:
             self._jobs.submit(lambda c=c: self._svc.power_states(c), ok, err)
 
+    def _load_icons(self, devices: list) -> None:
+        """图标走后台低优先级；core 层已有磁盘缓存，之后启动只读本地文件。"""
+        models = sorted({d.model for d in devices if d.model} - set(self.devices.icons))
+        if not models:
+            return
+
+        def got_urls(urls: dict):
+            for model, url in urls.items():
+                if url:
+                    self._jobs.submit(
+                        lambda m=model, u=url: self._svc.icon_file(m, u),
+                        lambda path, m=model: path and self.devices.set_icon(m, QPixmap(str(path))),
+                        priority=PRIORITY_IDLE)
+
+        self._jobs.submit(lambda: self._svc.icon_urls(models), got_urls,
+                          priority=PRIORITY_IDLE)
+
     def _on_error(self, exc: Exception) -> None:
         self.status.setText(str(exc))
 
     def _rebuild_rooms(self) -> None:
         for b in self._room_group.buttons():
             self._room_group.removeButton(b)
-        while self._room_lay.count():
-            item = self._room_lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        entries = [("", "全部")] + self.devices.rooms()
+        _clear(self._room_lay)
+        entries = [("", "全屋")] + self.devices.rooms()
         if self._room_key not in {k for k, _ in entries}:
             self._room_key = ""
             self.devices.set_room(None)
         for key, name in entries:
             b = QPushButton(name)
+            b.setObjectName("tab")
             b.setCheckable(True)
             b.setChecked(key == self._room_key)
             b.clicked.connect(lambda _c=False, k=key: self._select_room(k))
@@ -343,17 +356,22 @@ class LiteWindow(QMainWindow):
         self._room_key = key
         self.devices.set_room(key or None)
 
-    # ---------- 操作 ----------
+    def _on_scenes(self, scenes: list) -> None:
+        self.scenes = scenes
+        _clear(self._scene_lay)
+        for sc in scenes:
+            b = QPushButton(sc.name)
+            b.setObjectName("chip")
+            b.clicked.connect(lambda _c=False, s=sc, btn=b: self._run_scene(s, btn))
+            self._scene_lay.addWidget(b)
+        self._scene_lay.addStretch(1)
+        self.scene_scroll.setVisible(self._in_main and bool(scenes))
 
-    def _set_busy(self, model, key: str, flag: bool) -> None:
-        model.set_busy(key, flag)
-        if flag and not self._anim.isActive():
-            self._anim.start()
+    # ---------- 操作 ----------
 
     def _anim_tick(self) -> None:
         self.devices.tick()
-        self.scenes.tick()
-        if not (self.devices.busy or self.scenes.busy):
+        if not self.devices.busy:
             self._anim.stop()
 
     def _on_device_clicked(self, index) -> None:
@@ -364,7 +382,9 @@ class LiteWindow(QMainWindow):
         if current is None:
             return
         did = dev.did
-        self._set_busy(self.devices, did, True)
+        self.devices.set_busy(did, True)
+        if not self._anim.isActive():
+            self._anim.start()
 
         def ok(new_state):
             self.devices.set_power({did: new_state})
@@ -378,19 +398,19 @@ class LiteWindow(QMainWindow):
         self._jobs.submit(lambda: self._svc.toggle_power(did, current),
                           ok, err, priority=PRIORITY_CONTROL)
 
-    def _on_scene_clicked(self, index) -> None:
-        sc = self.scenes.item_at(index)
-        if sc is None or sc.scene_id in self.scenes.busy:
+    def _run_scene(self, sc, btn) -> None:
+        if sc.scene_id in self.scene_busy:
             return
-        self._set_busy(self.scenes, sc.scene_id, True)
+        self.scene_busy.add(sc.scene_id)
+        name = btn.text()
+        btn.setText(name + " …")
 
-        def ok(_r):
-            self.scenes.set_busy(sc.scene_id, False)
-            self.status.setText(f"已执行：{sc.name}")
+        def finish(msg):
+            self.scene_busy.discard(sc.scene_id)
+            btn.setText(name)
+            self.status.setText(msg)
 
-        def err(exc):
-            self.scenes.set_busy(sc.scene_id, False)
-            self.status.setText(str(exc))
-
-        self._jobs.submit(lambda: self._svc.run_scene(sc), ok, err,
+        self._jobs.submit(lambda: self._svc.run_scene(sc),
+                          lambda _r: finish(f"已执行：{sc.name}"),
+                          lambda exc: finish(str(exc)),
                           priority=PRIORITY_CONTROL)

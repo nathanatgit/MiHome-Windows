@@ -60,3 +60,9 @@ class FakeService:
     def run_scene(self, scene) -> None:
         self._wait()
         self.scene_runs.append(scene.scene_id)
+
+    def icon_urls(self, models):
+        return {m: None for m in models}
+
+    def icon_file(self, model, url):
+        return None

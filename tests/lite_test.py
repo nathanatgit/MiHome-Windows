@@ -72,10 +72,11 @@ w._on_device_clicked(w.devices.index(orow))
 check(off.did not in w.devices.busy, "离线设备不可点")
 
 # 4. 场景
-check(w.scenes.rowCount() == 4, "4 个场景")
-w._on_scene_clicked(w.scenes.index(1))
-check(pump(lambda: svc.scene_runs == ["s1"]), "场景已执行")
-check(pump(lambda: not w.scenes.busy and not w._anim.isActive()), "忙碌结束后动画定时器停止")
+check(len(w.scenes) == 4 and not w.scene_scroll.isHidden(), "4 个场景胶囊")
+w._run_scene(w.scenes[1], w._scene_lay.itemAt(1).widget())
+check("s1" in w.scene_busy, "场景执行中")
+check(pump(lambda: svc.scene_runs == ["s1"] and not w.scene_busy), "场景已执行")
+check(pump(lambda: not w._anim.isActive()), "忙碌结束后动画定时器停止")
 
 # 6. 全屏中控：切换与退出按钮的退出按钮
 w.set_fullscreen(True)
