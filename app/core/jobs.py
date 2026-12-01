@@ -71,8 +71,13 @@ class JobExecutor(QObject):
                     on_success=..., priority=PRIORITY_CONTROL)
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, lazy_timer: bool = False):
+        """lazy_timer=True（Lite 用）：投递定时器只在有未完成任务时运行，
+        空闲时不唤醒 CPU；默认 False 保持原有常驻 16ms 行为。"""
         super().__init__(parent)
+        self._lazy = lazy_timer
+        # 已提交但回调尚未投递的任务数；仅主线程读写（submit 与投递都在主线程）
+        self._pending = 0
         # 任务队列条目：(优先级, 入队序号, _Task|None)
         # 同优先级按入队顺序先进先出
         self._queue: queue.PriorityQueue = queue.PriorityQueue()
@@ -86,7 +91,8 @@ class JobExecutor(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(_DELIVER_INTERVAL_MS)
         self._timer.timeout.connect(self._deliver_results)
-        self._timer.start()
+        if not lazy_timer:
+            self._timer.start()
         self._thread.start()
 
     def submit(
@@ -96,7 +102,10 @@ class JobExecutor(QObject):
         on_error: Callable[[Exception], None] | None = None,
         priority: int = PRIORITY_DATA,
     ) -> None:
+        self._pending += 1
         self._queue.put((priority, next(self._seq), _Task(fn, on_success, on_error)))
+        if self._lazy and not self._timer.isActive():
+            self._timer.start()
 
     def shutdown(self, wait: float = 0.0) -> None:
         """请求退出；默认**不阻塞等待**。
@@ -144,7 +153,10 @@ class JobExecutor(QObject):
             try:
                 callback, value = self._results.get_nowait()
             except queue.Empty:
+                if self._lazy and self._pending <= 0:
+                    self._timer.stop()
                 return
+            self._pending -= 1
             if callback is None:
                 continue
             # singleShot(0) 保序：先入队的先执行

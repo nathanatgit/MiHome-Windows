@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MiHome-Windows: 米家设备的 Windows 桌面控制端
+# Copyright (C) 2026 MiHome-Windows contributors
+"""Lite 入口（低配触屏平板）。
+
+用法: .venv\\Scripts\\python.exe lite.py [--fake] [--windowed]
+  --fake      使用离线假服务（不联网）
+  --windowed  普通窗口（默认全屏，适合挂墙中控）
+"""
+
+import sys
+
+
+def main() -> int:
+    from PySide6.QtWidgets import QApplication
+
+    # 全程软件渲染最稳：Atom 核显的 ANGLE/D3D 路径在老驱动上常有问题，
+    # 而 QWidget 本就走 raster，不需要 GPU
+    app = QApplication(sys.argv)
+    app.setApplicationName("MiHome-Lite")
+
+    from app.lite.window import LiteWindow
+
+    if "--fake" in sys.argv:
+        from app.lite.fake import FakeService
+        service = FakeService(delay=0.3)
+    else:
+        from app.core.service import MijiaService
+        service = MijiaService()
+
+    window = LiteWindow(service)
+    if "--windowed" in sys.argv:
+        window.resize(900, 600)
+        window.show()
+    else:
+        window.showFullScreen()
+    window.start()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

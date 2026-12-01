@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MiHome-Windows: 米家设备的 Windows 桌面控制端
+# Copyright (C) 2026 MiHome-Windows contributors
+"""离线假服务：与 MijiaService 的 Lite 所用子集同形，供测试与 --fake 演示。"""
+
+import time
+
+from app.core.models import DeviceInfo, SceneInfo
+
+
+class FakeService:
+    def __init__(self, logged_in: bool = True, delay: float = 0.0, count: int = 40):
+        self.logged_in = logged_in
+        self.delay = delay
+        rooms = [("我的家", "客厅"), ("我的家", "卧室"), ("我的家", "厨房")]
+        self.devices = [
+            DeviceInfo(did=str(i), name=f"设备 {i}", model="fake.light.v1",
+                       home_name=rooms[i % 3][0], room_name=rooms[i % 3][1],
+                       online=(i % 7 != 0))
+            for i in range(count)
+        ]
+        self.state = {d.did: (None if int(d.did) % 11 == 10 else int(d.did) % 2 == 0)
+                      for d in self.devices}
+        self.scene_runs: list[str] = []
+
+    def _wait(self):
+        if self.delay:
+            time.sleep(self.delay)
+
+    def login_status(self) -> bool:
+        return self.logged_in
+
+    def qr_login_begin(self):
+        self._wait()
+        return {"loginUrl": "https://example.invalid/fake-login"}
+
+    def qr_login_wait(self, data) -> None:
+        self._wait()
+        self.logged_in = True
+
+    def list_devices(self):
+        self._wait()
+        return list(self.devices)
+
+    def power_states(self, dids):
+        self._wait()
+        return {d: self.state.get(d) for d in dids}
+
+    def toggle_power(self, did, current=None):
+        self._wait()
+        cur = self.state[did] if current is None else current
+        self.state[did] = not cur
+        return self.state[did]
+
+    def scene_list(self, home_name=None):
+        self._wait()
+        return [SceneInfo(scene_id=f"s{i}", name=n, home_id="h1", home_name="我的家")
+                for i, n in enumerate(["回家", "离家", "睡眠", "观影"])]
+
+    def run_scene(self, scene) -> None:
+        self._wait()
+        self.scene_runs.append(scene.scene_id)
