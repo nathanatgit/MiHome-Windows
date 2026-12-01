@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Lite 离线回归：假服务驱动登录、加载、房间过滤、开关、场景与懒定时器。"""
+"""Lite 离线回归：假服务驱动登录、加载、排序、开关、详情、自动化、拖动、滚动、夜间模式。"""
 
 import os
 import time
@@ -10,12 +10,16 @@ from tests._isolate import isolate
 
 isolate()
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QPushButton, QSlider
 
 app = QApplication([])
 
+from app.lite import store
+from app.lite.cards import power_center
 from app.lite.fake import FakeService
-from app.lite.window import PAGE_DEVICES, PAGE_LOGIN, LiteWindow
+from app.lite.window import PAGE_DEVICES, PAGE_LOGIN, PAGE_SCENES, LiteWindow
 
 
 def pump(until, timeout=5.0):
@@ -28,76 +32,153 @@ def pump(until, timeout=5.0):
     return False
 
 
+def wait(sec):
+    pump(lambda: False, sec)
+
+
 def check(cond, msg):
     print(("PASS " if cond else "FAIL ") + msg)
     if not cond:
         raise SystemExit(1)
 
 
-# 1. 未登录 → 二维码页 → 扫码完成 → 进入设备页并加载
+def new_window(svc, **kw):
+    w = LiteWindow(svc, state_refresh_ms=0, list_refresh_ms=0, use_cache=False, **kw)
+    w.resize(1000, 700)
+    w.show()
+    w.start()
+    return w
+
+
+def card_center(grid, i):
+    return grid._card_rect(i).center().toPoint()
+
+
+# ---- 存储层单元：排序与重排 ----
+svc0 = FakeService()
+power0 = {d.did: svc0.state[d.did] for d in svc0.devices}
+by_online = store.sort_devices(svc0.devices, power0, "online", False, [])
+check(all(d.online for d in by_online[:30]) and not by_online[-1].online is True, "在线优先：在线设备排在前面")
+check(store.sort_devices(svc0.devices, power0, "online", True, [])[0].online is False, "降序：离线在前")
+by_state = store.sort_devices(svc0.devices, power0, "state", False, [])
+check(by_state[0].online and power0[by_state[0].did] is True, "按状态：开的在最前")
+check(store.reslot(["a", "b", "c", "d"], ["c", "a"]) == ["c", "b", "a", "d"], "reslot 只重排可见子集的位置")
+
+# ---- 登录 → 加载 ----
 svc = FakeService(logged_in=False, delay=0.05)
-w = LiteWindow(svc, state_refresh_ms=0, list_refresh_ms=0, use_cache=False)
-w.show()
-w.start()
+w = new_window(svc)
 check(pump(lambda: w.login_qr.pixmap() is not None and not w.login_qr.pixmap().isNull()), "显示登录二维码")
 check(w.stack.currentIndex() == PAGE_LOGIN, "停在登录页")
 check(pump(lambda: w.stack.currentIndex() == PAGE_DEVICES), "扫码后进入设备页")
-check(pump(lambda: w.devices.power and not w._state_loading), "设备与开关状态加载完成")
-check(w.devices.rowCount() == 40, "列表 40 台设备")
+check(pump(lambda: w.cp.power and not w._state_loading), "设备与开关状态加载完成")
+check(len(w.dev_grid.items) == 40, "40 台设备")
+check(all(d.online for d in w.dev_grid.items[:5]), "默认在线优先")
 
-# 2. 房间过滤
-rooms = w.devices.rooms()
-check(len(rooms) == 3, "三个房间")
-w._select_room(rooms[0][0])
-n = w.devices.rowCount()
+# ---- 房间过滤 ----
+rooms = {f"{d.home_name}/{d.room_name}" for d in w.all_devices}
+w._select_room(sorted(rooms)[0])
+n = len(w.dev_grid.items)
 check(0 < n < 40, f"房间过滤生效（{n} 台）")
 w._select_room("")
-check(w.devices.rowCount() == 40, "切回全部")
+check(len(w.dev_grid.items) == 40, "切回全屋")
 
-# 3. 开关：在线且有开关的设备点击后翻转；离线设备点击无效
-dev = next(d for d in svc.devices if d.online and svc.state[d.did] is not None)
+# ---- 开关：点电源键 → 转圈 → 云端返回后才变化 ----
+i = next(i for i, d in enumerate(w.dev_grid.items) if d.online and w.cp.power.get(d.did) is not None)
+dev = w.dev_grid.items[i]
 before = svc.state[dev.did]
-row = [i for i in range(w.devices.rowCount()) if w.devices.item_at(w.devices.index(i)).did == dev.did][0]
-w._on_device_clicked(w.devices.index(row))
-check(dev.did in w.devices.busy, "点击后进入忙碌态（转圈）")
-check(w.devices.power[dev.did] == before, "云端返回前显示状态不变（无乐观更新）")
-check(w._anim.isActive(), "动画定时器运行")
-w._on_device_clicked(w.devices.index(row))
-check(len([1 for _ in w._jobs._queue.queue]) <= 1, "忙碌期间重复点击被忽略")
-check(pump(lambda: dev.did not in w.devices.busy), "操作完成，忙碌态清除")
-check(svc.state[dev.did] == (not before) and w.devices.power[dev.did] == (not before), "状态翻转")
-off = next(d for d in svc.devices if not d.online)
-orow = [i for i in range(w.devices.rowCount()) if w.devices.item_at(w.devices.index(i)).did == off.did][0]
-w._on_device_clicked(w.devices.index(orow))
-check(off.did not in w.devices.busy, "离线设备不可点")
-
-# 4. 场景
-check(len(w.scenes) == 4 and not w.scene_scroll.isHidden(), "4 个场景胶囊")
-w._run_scene(w.scenes[1], w._scene_lay.itemAt(1).widget())
-check("s1" in w.scene_busy, "场景执行中")
-check(pump(lambda: svc.scene_runs == ["s1"] and not w.scene_busy), "场景已执行")
+c = power_center(w.dev_grid.cell_w) + w.dev_grid._card_rect(i).topLeft()
+QTest.mouseClick(w.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c.toPoint())
+check(dev.did in w.cp.busy and w._anim.isActive(), "点电源键后进入忙碌态（转圈）")
+check(w.cp.power[dev.did] == before, "云端返回前显示状态不变（无乐观更新）")
+check(pump(lambda: dev.did not in w.cp.busy), "操作完成，忙碌态清除")
+check(svc.state[dev.did] == (not before) and w.cp.power[dev.did] == (not before), "状态翻转")
 check(pump(lambda: not w._anim.isActive()), "忙碌结束后动画定时器停止")
 
-# 6. 全屏中控：切换与退出按钮的退出按钮
+# ---- 点卡片主体：二级弹出详情 ----
+i = next(i for i, d in enumerate(w.dev_grid.items) if d.online)
+p = w.dev_grid._card_rect(i).topLeft().toPoint() + QPointF(30, 120).toPoint()
+QTest.mouseClick(w.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
+check(w.overlay.isVisible(), "点卡片主体弹出详情")
+check(pump(lambda: any(isinstance(x, QSlider) for x in w.overlay.findChildren(QSlider))), "详情生成了数值滑块")
+opts = [b for b in w.overlay.findChildren(QPushButton) if b.objectName() == "opt"]
+check(len(opts) == 4, f"详情生成开关/枚举/动作按钮（{len(opts)} 个）")
+bool_btn = next(b for b in opts if b.text() == "开关")
+bool_btn.click()
+check(not bool_btn.isEnabled(), "写入期间控件置灰")
+check(pump(lambda: bool_btn.isEnabled()) and ("on", False) in svc.writes, "云端返回后恢复并写入成功")
+w.overlay.hide()
+
+# ---- 自动化页 ----
+w.tab_scn.click()
+check(w.stack.currentIndex() == PAGE_SCENES and len(w.scn_grid.items) == 4, "自动化页显示 4 个场景")
+check(w.room_scroll.isHidden() and w.btn_sort.isHidden(), "自动化页隐藏房间标签与排序")
+c = power_center(w.scn_grid.cell_w) + w.scn_grid._card_rect(1).topLeft()
+QTest.mouseClick(w.scn_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c.toPoint())
+check("s1" in w.cp.busy, "场景执行中")
+check(pump(lambda: svc.scene_runs == ["s1"] and not w.cp.busy), "场景已执行")
+w.tab_dev.click()
+
+# ---- 排序设置 ----
+w.settings["sort"], w.settings["desc"] = "type", False
+w._sort_changed()
+check(len(w.dev_grid.items) == 40, "切换排序后设备数不变")
+w.settings["sort"], w.settings["desc"] = "online", False
+w._sort_changed()
+
+# ---- 滚动：拖动 + 惯性 ----
+g = w.dev_grid
+check(g._max_off() > 0, "内容高于视口，可滚动")
+QTest.mousePress(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(300, 500).toPoint())
+for y in (460, 420, 380, 340):
+    QTest.mouseMove(g, QPointF(300, y).toPoint())
+    wait(0.01)
+QTest.mouseRelease(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPointF(300, 340).toPoint())
+check(g._off > 100, f"拖动后内容上移（offset={g._off:.0f}）")
+off1 = g._off
+wait(0.3)
+check(g._off >= off1, "松手后继续惯性滚动")
+g._set_offset(0)
+
+# ---- 长按拖动排序 ----
+keys0 = [d.did for d in g.items]
+a = card_center(g, 0)
+b = card_center(g, 2)
+QTest.mousePress(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+wait(0.6)
+check(g._state == "drag", "长按进入拖动")
+QTest.mouseMove(g, b)
+wait(0.05)
+QTest.mouseRelease(g, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+keys1 = [d.did for d in g.items]
+check(keys1[2] == keys0[0] and keys1 != keys0, "拖到第 3 张的位置后换位")
+check(w.settings["sort"] == "custom" and w.settings["order"][:3] == keys1[:3], "自动切到自定义排序并记录顺序")
+check(store.load_settings()["sort"] == "custom", "排序设置已持久化")
+
+# ---- 夜间模式 ----
+bg_before = w.dev_grid.bg.name()
+w.btn_theme.click()
+check(w.settings["dark"] and w.dev_grid.bg.name() != bg_before and w.btn_theme.text() == "日间", "切换到夜间模式")
+check(store.load_settings()["dark"] is True, "夜间模式已持久化")
+w.btn_theme.click()
+
+# ---- 全屏中控 ----
 w.set_fullscreen(True)
-app.processEvents()
 app.processEvents()
 check(w.isFullScreen() and w.btn_full.text() == "退出全屏", "进入全屏")
 check(not w.btn_quit.isHidden(), "全屏下显示退出按钮")
 w.set_fullscreen(False)
+app.processEvents()
 check(not w.isFullScreen() and w.btn_quit.isHidden(), "退出全屏后隐藏退出按钮")
 
-# 7. 缓存：新窗口不等网络即可显示上次的设备列表
+# ---- 缓存：新窗口不等网络即可显示上次的设备列表 ----
 w.close()
 app.processEvents()
 slow = FakeService(delay=0.5)
 w2 = LiteWindow(slow, state_refresh_ms=0, list_refresh_ms=0, use_cache=True)
+w2.resize(1000, 700)
 w2.show()
 w2.start()
-check(w2.devices.rowCount() == 40 and w2.stack.currentIndex() == PAGE_DEVICES, "启动即显示缓存的设备")
+check(len(w2.dev_grid.items) == 40 and w2.stack.currentIndex() == PAGE_DEVICES, "启动即显示缓存的设备")
 w2.close()
-
-# 8. 关闭不崩
-w.close()
 app.processEvents()
 print("ALL PASS")

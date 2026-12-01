@@ -5,7 +5,7 @@
 
 import time
 
-from app.core.models import DeviceInfo, SceneInfo
+from app.core.models import ActionInfo, DeviceDetail, DeviceInfo, PropInfo, SceneInfo
 
 
 class FakeService:
@@ -22,6 +22,8 @@ class FakeService:
         self.state = {d.did: (None if int(d.did) % 11 == 10 else int(d.did) % 2 == 0)
                       for d in self.devices}
         self.scene_runs: list[str] = []
+        self.props: dict = {}
+        self.writes: list = []
 
     def _wait(self):
         if self.delay:
@@ -66,3 +68,26 @@ class FakeService:
 
     def icon_file(self, model, url):
         return None
+
+    def device_detail(self, did):
+        self._wait()
+        enum = [{"value": 0, "description": "Auto", "desc_zh_cn": "自动"},
+                {"value": 1, "description": "Sleep", "desc_zh_cn": "睡眠"}]
+        props = [PropInfo("on", "开关", "bool", True, True),
+                 PropInfo("brightness", "亮度", "int", True, True, range=(1, 100, 1)),
+                 PropInfo("mode", "模式", "uint", True, True, value_list=enum),
+                 PropInfo("temp", "温度", "float", True, False)]
+        return DeviceDetail(did, f"设备 {did}", "fake.light.v1", props, [ActionInfo("toggle", "切换")])
+
+    def read_props(self, did, names):
+        self._wait()
+        return {n: self.props.get(n, {"on": True, "brightness": 40, "mode": 1}.get(n)) for n in names}
+
+    def write_prop(self, did, name, value):
+        self._wait()
+        self.props[name] = value
+        self.writes.append((name, value))
+
+    def run_action(self, did, name, params=None):
+        self._wait()
+        self.writes.append(("action", name))
