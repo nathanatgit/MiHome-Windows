@@ -19,6 +19,7 @@ app = QApplication([])
 from app.lite import store
 from app.lite.cards import power_center
 from app.lite.fake import FakeService
+from app.lite.sheet import Switch
 from app.lite.window import PAGE_DEVICES, PAGE_LOGIN, PAGE_SCENES, LiteWindow
 
 
@@ -100,12 +101,20 @@ p = w.dev_grid._card_rect(i).topLeft().toPoint() + QPointF(30, 120).toPoint()
 QTest.mouseClick(w.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
 check(w.overlay.isVisible(), "点卡片主体弹出详情")
 check(pump(lambda: any(isinstance(x, QSlider) for x in w.overlay.findChildren(QSlider))), "详情生成了数值滑块")
-opts = [b for b in w.overlay.findChildren(QPushButton) if b.objectName() == "opt"]
-check(len(opts) == 4, f"详情生成开关/枚举/动作按钮（{len(opts)} 个）")
-bool_btn = next(b for b in opts if b.text() == "开关")
-bool_btn.click()
-check(not bool_btn.isEnabled(), "写入期间控件置灰")
-check(pump(lambda: bool_btn.isEnabled()) and ("on", False) in svc.writes, "云端返回后恢复并写入成功")
+pills = [x for x in w.overlay.findChildren(QPushButton) if x.objectName() == "pill"]
+tiles = [x for x in w.overlay.findChildren(QPushButton) if x.objectName() == "tile"]
+check(len(pills) == 2 and len(tiles) == 1, f"枚举胶囊 {len(pills)} 个、动作瓷砖 {len(tiles)} 个")
+sw = w.overlay.findChildren(Switch)[0]
+sw.click()
+check(not sw.isEnabled(), "写入期间开关置灰")
+check(pump(lambda: sw.isEnabled()) and ("on", sw.isChecked()) in svc.writes, "云端返回后恢复并写入成功")
+pills[0].click()
+check(pump(lambda: ("mode", 0) in svc.writes), "枚举胶囊写入")
+tiles[0].click()
+check(pump(lambda: ("action", "toggle") in svc.writes), "动作瓷砖执行")
+from app.lite.sheet import PowerButton
+hero = w.overlay.findChildren(PowerButton)
+check(len(hero) == 1, "详情顶部有大电源键")
 w.overlay.hide()
 
 # ---- 自动化页 ----

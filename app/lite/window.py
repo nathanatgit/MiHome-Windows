@@ -187,6 +187,7 @@ class LiteWindow(QMainWindow):
         self.cp.theme = DARK if dark else LIGHT
         self.setStyleSheet(stylesheet(self.cp.theme))
         self.btn_theme.setText("日间" if dark else "夜间")
+        self.overlay.set_theme(self.cp.theme)
         for g in (self.dev_grid, self.scn_grid):
             g.set_bg(self.cp.theme["bg"])
 
@@ -438,7 +439,13 @@ class LiteWindow(QMainWindow):
         if current is not None and power_hit(pos, self.dev_grid.cell_w):
             self._toggle(dev, current)
         else:
-            open_detail(self.overlay, self._svc, self._jobs, dev)
+            open_detail(self.overlay, self._svc, self._jobs, dev,
+                        self.cp.icons.get(dev.model), current, self._sheet_power)
+
+    def _sheet_power(self, did: str, new_state: bool) -> None:
+        """详情里的电源键写入成功后，同步卡片。"""
+        self.cp.power[did] = new_state
+        self.dev_grid.invalidate(did)
 
     def _toggle(self, dev, current: bool) -> None:
         did = dev.did

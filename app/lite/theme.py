@@ -9,6 +9,7 @@ LIGHT = dict(
     card_on="#ffffff", card_on_press="#e9efe6",
     card_off="#c9d9c3", card_off_press="#e5ede2", card_offline="#b9ceb1",
     ink_off="#1d2b22", ink_offline="#6b786f", glyph_off="#b6c5b1",
+    sheet_bg="#f7f7f7", sheet_card="#ffffff", sheet_chip="#f0f1f0", sheet_track="#e3e5e3",
 )
 
 DARK = dict(
@@ -17,9 +18,11 @@ DARK = dict(
     card_on="#e9efe9", card_on_press="#d3dcd4",
     card_off="#232a25", card_off_press="#2f3831", card_offline="#1b211d",
     ink_off="#e6ece7", ink_offline="#6a756d", glyph_off="#343d36",
+    sheet_bg="#1d221f", sheet_card="#2a312c", sheet_chip="#363e38", sheet_track="#3a433c",
 )
 
-ACCENT = "#2fc08a"
+ACCENT = "#2fc08a"          # 卡片电源键
+SHEET_ACCENT = "#5b8def"    # 二级弹层里的控件（与米家一致用蓝色）
 BUSY = "#f5a623"
 INK_ON = "#1d2b22"      # 白色（开）卡片上的文字
 DIM_ON = "#6b786f"
@@ -35,15 +38,23 @@ QPushButton:pressed {{ background: rgba(128,128,128,50); }}
 QPushButton#ptab {{ color: {t['tab']}; font-size: 20px; border-bottom: 3px solid transparent; }}
 QPushButton#tab {{ color: {t['tab']}; font-size: 16px; min-height: 40px; border-bottom: 3px solid transparent; }}
 QPushButton#ptab:checked, QPushButton#tab:checked {{ color: {t['ink']}; font-weight: bold; border-bottom: 3px solid {t['ink']}; }}
-QWidget#overlay {{ background: rgba(0,0,0,140); }}
-QFrame#panel {{ background: {t['panel']}; border-radius: 24px; }}
-QFrame#panel QLabel, QFrame#panel QWidget#pbody, QFrame#panel QScrollArea {{ background: transparent; }}
+QWidget#overlay {{ background: rgba(0,0,0,150); }}
+QFrame#panel {{ background: {t['sheet_bg']}; border-radius: 36px; }}
+QFrame#panel QWidget {{ background: transparent; }}
+QFrame#panel QFrame#sec {{ background: {t['sheet_card']}; border-radius: 22px; }}
+QFrame#panel QPushButton#back {{ font-size: 30px; min-width: 56px; max-width: 56px; padding: 0; border-radius: 28px; }}
 QFrame#panel QLabel#ptitle {{ font-size: 22px; font-weight: bold; }}
-QFrame#panel QPushButton#opt {{ background: {t['chip']}; border-radius: 22px; padding: 0 20px; min-height: 44px; margin: 3px; }}
-QFrame#panel QPushButton#opt:checked {{ background: {ACCENT}; color: white; }}
-QFrame#panel QPushButton#opt:disabled {{ color: {t['dim']}; }}
+QFrame#panel QLabel#psub {{ font-size: 13px; color: {t['dim']}; }}
+QFrame#panel QLabel#hero {{ font-size: 30px; font-weight: bold; }}
+QFrame#panel QLabel#stat {{ font-size: 24px; font-weight: bold; }}
+QFrame#panel QLabel#row {{ font-size: 17px; }}
+QFrame#panel QPushButton#pill {{ background: {t['sheet_chip']}; border-radius: 22px; padding: 0 18px; min-height: 44px; margin: 3px; }}
+QFrame#panel QPushButton#pill:checked {{ background: {SHEET_ACCENT}; color: white; }}
+QFrame#panel QPushButton#pill:disabled {{ color: {t['dim']}; }}
+QFrame#panel QPushButton#tile {{ background: {t['sheet_card']}; border-radius: 22px; padding: 0; min-height: 76px; }}
+QFrame#panel QPushButton#tile:pressed {{ background: {t['sheet_chip']}; }}
 QFrame#panel QSlider {{ background: transparent; }}
-QSlider::groove:horizontal {{ height: 8px; background: {t['chip']}; border-radius: 4px; }}
-QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 4px; }}
-QSlider::handle:horizontal {{ background: white; width: 28px; margin: -10px 0; border-radius: 14px; }}
+QSlider::groove:horizontal {{ height: 14px; background: {t['sheet_track']}; border-radius: 7px; }}
+QSlider::sub-page:horizontal {{ background: {SHEET_ACCENT}; border-radius: 7px; }}
+QSlider::handle:horizontal {{ background: white; border: 1px solid #c9cfca; width: 30px; margin: -9px 0; border-radius: 16px; }}
 """

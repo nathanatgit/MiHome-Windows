@@ -12,7 +12,8 @@ from app.lite.theme import ACCENT, BUSY, DIM_ON, INK_ON
 
 CARD_H = 190
 CARD_MIN_W = 190
-ICON = 72
+ICON = 72        # 卡片里显示的图标边长
+ICON_STORE = 96  # 缓存的图标边长（详情弹层里按原尺寸用）
 POWER_HIT = 34  # 电源键点击半径（视觉半径 22，留出手指余量）
 
 
@@ -39,7 +40,7 @@ class CardPainter:
         self._sub = QFont("Microsoft YaHei UI", 9)
 
     def set_icon(self, model: str, pix: QPixmap) -> None:
-        self.icons[model] = pix.scaled(ICON, ICON, Qt.AspectRatioMode.KeepAspectRatio,
+        self.icons[model] = pix.scaled(ICON_STORE, ICON_STORE, Qt.AspectRatioMode.KeepAspectRatio,
                                        Qt.TransformationMode.SmoothTransformation)
 
     # ---------- 设备卡片 ----------
@@ -64,7 +65,10 @@ class CardPainter:
         pix = self.icons.get(dev.model)
         if pix is not None:
             p.setOpacity(1.0 if dev.online else 0.45)
-            p.drawPixmap(int(card.left() + 16), int(card.top() + 16), pix)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            k = ICON / ICON_STORE
+            p.drawPixmap(QRectF(card.left() + 16, card.top() + 16, pix.width() * k, pix.height() * k),
+                         pix, QRectF(pix.rect()))
             p.setOpacity(1.0)
 
         c = power_center(r.width())

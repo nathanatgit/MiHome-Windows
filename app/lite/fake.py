@@ -81,7 +81,7 @@ class FakeService:
 
     def read_props(self, did, names):
         self._wait()
-        return {n: self.props.get(n, {"on": True, "brightness": 40, "mode": 1}.get(n)) for n in names}
+        return {n: self.props.get(n, {"on": True, "brightness": 40, "mode": 1, "temp": 25.5}.get(n)) for n in names}
 
     def write_prop(self, did, name, value):
         self._wait()
