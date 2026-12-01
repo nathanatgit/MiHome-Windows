@@ -33,7 +33,7 @@ def main() -> int:
         window.resize(900, 600)
         window.show()
     else:
-        window.showFullScreen()
+        window.set_fullscreen(True)
     window.start()
     return app.exec()
 

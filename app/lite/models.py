@@ -3,14 +3,17 @@
 # Copyright (C) 2026 MiHome-Windows contributors
 """列表模型与委托：整张列表只由一个 QListView 绘制，行是画出来的而非控件。"""
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QStyledItemDelegate
+import math
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import QListView, QStyledItemDelegate
 
 ROW_H = 76
 RowRole = Qt.ItemDataRole.UserRole
 
 ROW_BG = QColor("#2a2e33")
+ROW_PRESSED = QColor("#3d434a")
 TEXT = QColor("#f0f0f0")
 SUB = QColor("#9aa0a6")
 ON = QColor("#3ddc84")
@@ -18,6 +21,39 @@ OFF = QColor("#6b7178")
 BUSY = QColor("#f5b942")
 
 _AL = Qt.AlignmentFlag
+
+
+def _item_id(it) -> str:
+    return it.did if hasattr(it, "did") else it.scene_id
+
+
+def _set_pressed(model, row: int) -> None:
+    """按下反馈：只重绘变化的两行。"""
+    old = model.pressed_row
+    if old == row:
+        return
+    model.pressed_row = row
+    for r in (old, row):
+        if 0 <= r < model.rowCount():
+            ix = model.index(r)
+            model.dataChanged.emit(ix, ix)
+
+
+class TouchListView(QListView):
+    """手指一按就高亮，不等松手；滚动开始或离开时取消。"""
+
+    def mousePressEvent(self, e) -> None:
+        ix = self.indexAt(e.position().toPoint())
+        self.model().set_pressed(ix.row() if ix.isValid() else -1)
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:
+        self.model().set_pressed(-1)
+        super().mouseReleaseEvent(e)
+
+    def scrollContentsBy(self, dx, dy) -> None:
+        self.model().set_pressed(-1)
+        super().scrollContentsBy(dx, dy)
 
 
 class DeviceModel(QAbstractListModel):
@@ -30,6 +66,8 @@ class DeviceModel(QAbstractListModel):
         self._room: str | None = None
         self.power: dict[str, bool | None] = {}
         self.busy: set[str] = set()
+        self.pressed_row = -1
+        self.phase = 0  # 转圈动画相位，由窗口的动画定时器推进
 
     @staticmethod
     def room_key(dev) -> str:
@@ -59,6 +97,9 @@ class DeviceModel(QAbstractListModel):
                       if self._room is None or self.room_key(d) == self._room]
         self.endResetModel()
 
+    def set_pressed(self, row: int) -> None:
+        _set_pressed(self, row)
+
     def online_dids(self) -> list[str]:
         return [d.did for d in self._all if d.online]
 
@@ -74,6 +115,15 @@ class DeviceModel(QAbstractListModel):
                 ix = self.index(i)
                 self.dataChanged.emit(ix, ix)
                 return
+
+
+    def tick(self) -> None:
+        """推进转圈动画，只重绘忙碌的行。"""
+        self.phase += 1
+        for i, it in enumerate(self._rows):
+            if _item_id(it) in self.busy:
+                ix = self.index(i)
+                self.dataChanged.emit(ix, ix)
 
     def rowCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self._rows)
@@ -97,11 +147,16 @@ class SceneModel(QAbstractListModel):
         super().__init__(parent)
         self._rows: list = []
         self.busy: set[str] = set()
+        self.pressed_row = -1
+        self.phase = 0  # 转圈动画相位，由窗口的动画定时器推进
 
     def set_scenes(self, scenes: list) -> None:
         self.beginResetModel()
         self._rows = list(scenes)
         self.endResetModel()
+
+    def set_pressed(self, row: int) -> None:
+        _set_pressed(self, row)
 
     def set_busy(self, scene_id: str, flag: bool) -> None:
         (self.busy.add if flag else self.busy.discard)(scene_id)
@@ -110,6 +165,15 @@ class SceneModel(QAbstractListModel):
                 ix = self.index(i)
                 self.dataChanged.emit(ix, ix)
                 return
+
+
+    def tick(self) -> None:
+        """推进转圈动画，只重绘忙碌的行。"""
+        self.phase += 1
+        for i, it in enumerate(self._rows):
+            if _item_id(it) in self.busy:
+                ix = self.index(i)
+                self.dataChanged.emit(ix, ix)
 
     def rowCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self._rows)
@@ -147,7 +211,9 @@ class RowDelegate(QStyledItemDelegate):
         if item is None:
             return
         r = option.rect.adjusted(8, 4, -8, -4)
-        painter.fillRect(r, ROW_BG)
+        model = self._dm if self._dm is not None else self._sm
+        painter.fillRect(r, ROW_PRESSED if model is not None and index.row() == model.pressed_row
+                         else ROW_BG)
 
         if hasattr(item, "did"):
             title, sub, color, tag = self._device_cells(item)
@@ -156,7 +222,7 @@ class RowDelegate(QStyledItemDelegate):
             title = item.name
             sub = item.home_name or "手动场景"
             color = BUSY if busy else ON
-            tag = "执行中…" if busy else "执行"
+            tag = "" if busy else "执行"
 
         painter.fillRect(QRect(r.left(), r.top(), 6, r.height()), color)
         painter.setPen(SUB if color is OFF else TEXT)
@@ -167,17 +233,38 @@ class RowDelegate(QStyledItemDelegate):
         painter.setFont(self._sub)
         painter.drawText(QRect(r.left() + 22, r.top() + 40, r.width() - 150, 24),
                          _AL.AlignVCenter | _AL.AlignLeft, sub)
+        if color is BUSY:
+            self._spinner(painter, QRect(r.right() - 130, r.top(), 116, r.height()),
+                          model.phase if model is not None else 0)
+            return
         painter.setPen(color)
         painter.setFont(self._title)
         painter.drawText(QRect(r.right() - 130, r.top(), 116, r.height()),
                          _AL.AlignVCenter | _AL.AlignRight, tag)
+
+    @staticmethod
+    def _spinner(painter, rect: QRect, phase: int) -> None:
+        """8 个渐隐圆点绕圈，右对齐；等云端结果期间的等待提示。"""
+        n, radius, dot = 8, 14, 3.5
+        cx, cy = rect.right() - 24, rect.center().y()
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for k in range(n):
+            ang = 2 * math.pi * k / n
+            c = QColor(BUSY)
+            c.setAlphaF(0.2 + 0.8 * (((k - phase) % n) / (n - 1)))
+            painter.setBrush(c)
+            painter.drawEllipse(QPointF(cx + radius * math.cos(ang),
+                                        cy + radius * math.sin(ang)), dot, dot)
+        painter.restore()
 
     def _device_cells(self, dev):
         dm = self._dm
         if not dev.online:
             return dev.name, f"{dev.room_name} · 离线", OFF, "离线"
         if dm is not None and dev.did in dm.busy:
-            return dev.name, dev.room_name, BUSY, "…"
+            return dev.name, dev.room_name, BUSY, ""
         state = dm.power.get(dev.did) if dm is not None else None
         if state is None:
             return dev.name, f"{dev.room_name} · 无开关", OFF, "—"
