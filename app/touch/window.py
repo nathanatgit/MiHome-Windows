@@ -223,9 +223,9 @@ class TouchWindow(QMainWindow):
         self._anim = QTimer(self, interval=80)
         self._anim.timeout.connect(self._anim_tick)
 
-        # 待机屏：全局输入事件重置计时，每 5 秒检查一次是否该显示
+        # 待机屏：全局输入事件重置计时，每秒检查一次是否该显示
         QApplication.instance().installEventFilter(self)
-        self._idle_timer = QTimer(self, interval=5000)
+        self._idle_timer = QTimer(self, interval=1000)
         self._idle_timer.timeout.connect(self._idle_check)
         self._idle_timer.start()
         self._cover_timer = QTimer(self, interval=60_000)   # 待机屏显示期间刷新室内读数 / 天气
@@ -449,10 +449,16 @@ class TouchWindow(QMainWindow):
 
     def _got_candidates(self, locs: list) -> None:
         self._locations = list(locs)
-        for c in locs:                             # 还没有地名的候选逐个解析（结果会缓存）
+        self._resolve_candidates()
+        self._reopen_settings_soon()
+
+    def _resolve_candidates(self) -> None:
+        """还没有地名的候选位置逐个解析（结果会缓存）。要联网，关了室外天气就不查。"""
+        if not self.settings["outdoor_weather"]:
+            return
+        for c in self._locations or []:
             if not self._place_name(c):
                 self._resolve_place(c)
-        self._reopen_settings_soon()
 
     def _reopen_settings(self) -> None:
         if self.overlay.isVisible() and self.overlay.title.text() == tr("设置"):
@@ -479,6 +485,8 @@ class TouchWindow(QMainWindow):
             store.save_settings(self.settings)
             self._weather, self._weather_at = None, 0.0
             self.cover.set_data(place="")
+        elif key == "outdoor_weather" and value:
+            self._resolve_candidates()
         elif key == "idle_timeout":
             self._last_input = time.monotonic()
             if value and self.settings["idle_dim"]:

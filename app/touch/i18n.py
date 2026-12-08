@@ -24,7 +24,7 @@ EN = {
     "天气不可用": "Weather unavailable", "亮度不可调": "Brightness unavailable", "已关闭室外天气": "Outdoor weather is off",
     "未找到室内传感器": "No indoor sensors found", "正在读取…": "Reading…", "正在获取天气…": "Getting weather…",
     # 设置
-    "设置": "Settings", "待机屏幕": "Idle screen", "从不": "Never", "分钟": "min",
+    "设置": "Settings", "待机屏幕": "Idle screen", "关闭": "Off", "分钟": "min", "秒": "s",
     "待机时降低屏幕亮度": "Dim the screen when idle", "降低到": "Dim to",
     "此设备不支持亮度调节": "Brightness control is not available on this device",
     "显示室外天气与空气质量": "Show outdoor weather and air quality",

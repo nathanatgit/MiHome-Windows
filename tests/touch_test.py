@@ -813,6 +813,18 @@ cv.open_slider()
 cv.set_level(False)
 drag(mid, mid)
 check(cv.level is False and cv.grab() is not None, "亮度滑块：设备不支持时显示说明，拖动无效")
+cv.close_slider()
+
+# 页码圆点画在半屏之外，不压住月历和模拟钟
+cv.setGeometry(0, 0, 1000, 500)
+cv.left, cv.right = LEFT_PAGES.index("round"), RIGHT_PAGES.index("calendar")
+pm = cv.grab()
+img, k = pm.toImage(), pm.devicePixelRatio()
+for pane, n, cur in zip(cv._panes(), (len(LEFT_PAGES), len(RIGHT_PAGES)), (cv.left, cv.right)):
+    step = min(pane.width(), pane.height()) * 0.04
+    dot = QPointF(pane.right() + cv._pad() * 0.5, pane.center().y() + (cur - (n - 1) / 2) * step)
+    check(dot.x() - step * 0.28 > pane.right() and img.pixelColor(int(dot.x() * k), int(dot.y() * k)).value() > 200,
+          "待机屏：页码圆点在半屏外侧")
 cv.stop()
 cv.deleteLater()
 
@@ -926,6 +938,20 @@ w._brightness.wait_idle()
 check(bk_s.level == 50 and not bk_s.closed and w.settings["dim_restore"] is None,
       "亮度滑块：调暗期间手动设过，唤醒后以手动值为准；后端保持常驻")
 
+# 关了室外天气：打开设置也不为候选位置查地名；重新打开开关后再查
+w._setting_changed("outdoor_weather", False)
+w._locations, w.settings["place_names"] = None, {}
+placed.clear()
+w.open_settings()
+check(pump(lambda: bool(w._locations)), "设置：候选位置仍然列出")
+pump(lambda: False, 0.3)
+check(placed == [], f"隐私：室外天气关闭时打开设置不联网查地名（{placed}）")
+w._setting_changed("outdoor_weather", True)
+check(pump(lambda: all(w._place_name(c) for c in w._locations)) and len(placed) == len(w._locations),
+      "设置：打开室外天气后补查候选位置的地名")
+w.overlay.hide()
+w._locations = None
+
 # ---- 位置来源 ----
 w._setting_changed("outdoor_weather", True)
 ip_calls = []
@@ -1018,13 +1044,22 @@ check(w.settings["idle_dim"] is False, "亮度：设备不支持时自动关闭�
 w.btn_settings.click()
 QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # 先清掉上一个弹层里排队待删的旧控件
 pills_s = [x for x in w.overlay.findChildren(QPushButton) if x.objectName() == "pill"]
-check(len(pills_s) == 10, f"设置：6 个超时胶囊 + 4 个位置胶囊（自动、2 个候选、网络定位）；设备不支持亮度时不显示降低到的档位（共 {len(pills_s)} 个）")
-five = next(x for x in pills_s if x.text() == "5 分钟")
-five.click()
-check(w.settings["idle_timeout"] == 300 and _store.load_settings()["idle_timeout"] == 300, "设置：选择 5 分钟超时并保存")
-never = next(x for x in w.overlay.findChildren(QPushButton) if x.text() == "从不")
-never.click()
-check(w.settings["idle_timeout"] == 0, "设置：选择「从不」即关闭待机屏")
+check(len(pills_s) == 4, f"设置：4 个位置胶囊（自动、2 个候选、网络定位）；设备不支持亮度时不显示降低到的档位（共 {len(pills_s)} 个）")
+sl = w.overlay.findChild(QSlider, "idletimeout")
+check(sl.minimum() == 0 and sl.maximum() == 30, "设置：待机超时滑块 0–5 分钟，每格 10 秒")
+sl.setValue(7)
+check(w.settings["idle_timeout"] == 70 and _store.load_settings()["idle_timeout"] == 70, "设置：滑到第 7 格 = 70 秒并保存")
+check(any(x.text() == "1 分钟 10 秒" for x in w.overlay.findChildren(QLabel)), "设置：滑块旁显示当前时长")
+sl.setSliderDown(True)
+sl.setValue(30)
+check(w.settings["idle_timeout"] == 70, "设置：拖动过程中不保存")
+sl.setSliderDown(False)
+check(w.settings["idle_timeout"] == 300, "设置：松手后保存（最长 5 分钟）")
+sl.setValue(0)
+check(w.settings["idle_timeout"] == 0 and any(x.text() == "关闭" for x in w.overlay.findChildren(QLabel)), "设置：滑到 0 即关闭待机屏")
+_store.save_settings({**w.settings, "idle_timeout": 1800})
+check(_store.load_settings()["idle_timeout"] == 300, "设置：旧版本存的 30 分钟按上限 5 分钟处理")
+_store.save_settings(w.settings)
 sw_s = w.overlay.findChildren(Switch)
 check(any(not s.isEnabled() for s in sw_s), "设置：设备不支持亮度时，变暗开关置灰")
 w.overlay.hide()

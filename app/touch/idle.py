@@ -329,12 +329,13 @@ class IdleCover(QWidget):
             in_left = at.x() < self.width() / 2
         else:
             in_left = at.y() < self.height() / 2
+        m = self._pad()                                    # 连同半屏外的页码圆点一起重绘
         if in_left:
             self.left = (self.left + step) % len(LEFT_PAGES)
-            self.update(left.adjusted(-8, -8, 8, 8).toAlignedRect())
+            self.update(left.adjusted(-m, -m, m, m).toAlignedRect())
         else:
             self.right = (self.right + step) % len(RIGHT_PAGES)
-            self.update(right.adjusted(-8, -8, 8, 8).toAlignedRect())
+            self.update(right.adjusted(-m, -m, m, m).toAlignedRect())
         self.pages_changed.emit(self.left, self.right)
 
     # ---------- 绘制 ----------
@@ -412,14 +413,14 @@ class IdleCover(QWidget):
                   f"{percent}%", pad * 0.65, WHITE, "r")
 
     def _dots(self, p: QPainter, r: QRectF, n: int, cur: int) -> None:
-        """每个半屏边上的小圆点：当前页亮，其余暗；横屏竖排，竖屏横排。"""
+        """每个半屏外侧留白里的小圆点：当前页亮，其余暗；横屏竖排，竖屏横排。画在半屏之外，不压住内容。"""
         horizontal = self.width() < self.height()
         step = min(r.width(), r.height()) * 0.04
         rad = step * 0.28
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(n):
             off = (i - (n - 1) / 2) * step
-            c = QPointF(r.center().x() + off, r.bottom() + 4) if horizontal else QPointF(r.right() - 4, r.center().y() + off)
+            c = QPointF(r.center().x() + off, r.bottom() + 4) if horizontal else QPointF(r.right() + self._pad() * 0.5, r.center().y() + off)
             p.setBrush(WHITE if i == cur else QColor("#48484a"))
             p.drawEllipse(c, rad, rad)
 

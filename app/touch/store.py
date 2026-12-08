@@ -13,10 +13,11 @@ SORT_MODES = [("online", "在线优先"), ("type", "设备类型"), ("state", "�
 
 _SETTINGS = "touch_settings.json"
 _CACHE = "touch_cache.json"
+IDLE_STEP, IDLE_MAX = 10, 300   # 待机超时的步长与上限（秒）
 _DEFAULTS = {
     "lang": "zh", "dark": False, "sort": "online", "desc": False, "order": [], "sizes": {},
     # 待机屏幕：默认全部关闭，用户在「设置」里自己打开
-    "idle_timeout": 0,        # 多少秒无操作后显示待机屏；0 = 从不
+    "idle_timeout": 0,        # 多少秒无操作后显示待机屏；0 = 关闭，最长 IDLE_MAX
     "idle_dim": False,        # 待机时是否降低屏幕亮度（Windows 亮度控制，设备不支持则无效）
     "idle_dim_level": 10,     # 降到的亮度百分比
     "bright_scale": 1.0,      # 亮度读数 / 设置值（本机实测校准，小米平板 2 约 0.32）
@@ -43,6 +44,7 @@ def _write(name: str, data) -> None:
 def load_settings() -> dict:
     s = {**_DEFAULTS, **(_read(_SETTINGS) or {})}
     s["order"], s["sizes"], s["place_names"] = list(s["order"]), dict(s["sizes"]), dict(s["place_names"])  # 不与默认值共用同一个对象
+    s["idle_timeout"] = min(s["idle_timeout"], IDLE_MAX)    # 旧版本可选到 30 分钟
     return s
 
 

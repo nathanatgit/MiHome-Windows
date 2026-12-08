@@ -23,6 +23,7 @@ from app.core.jobs import PRIORITY_CONTROL
 from app.touch.grid import touch_scroll
 from app.touch import i18n
 from app.touch.i18n import opt_label, pick, tr
+from app.touch.store import IDLE_MAX, IDLE_STEP
 from app.touch.store import SORT_MODES
 from app.touch.theme import SHEET_ACCENT
 
@@ -316,7 +317,6 @@ def open_sort(ov: Overlay, settings: dict, apply) -> None:
 
 # ---------- 设置 ----------
 
-IDLE_TIMEOUTS = (0, 60, 120, 300, 600, 1800)   # 秒；0 = 从不
 DIM_LEVELS = (5, 10, 20, 30, 50)                # 待机时降到的亮度百分比
 
 
@@ -333,6 +333,34 @@ def _pill_grid(options, current, on_pick, cols: int):
     return grid
 
 
+def timeout_text(seconds: int) -> str:
+    if not seconds:
+        return tr("关闭")
+    m, s = divmod(seconds, 60)
+    return " ".join(([f"{m} {tr('分钟')}"] if m else []) + ([f"{s} {tr('秒')}"] if s else []))
+
+
+def _timeout_slider(head: QHBoxLayout, seconds: int, on_set) -> QSlider:
+    """待机超时滑块：0 为关闭，每格 IDLE_STEP 秒。拖动时只更新文字，松手才保存。"""
+    num = _label(timeout_text(seconds), "row")
+    head.addWidget(num)
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setObjectName("idletimeout")
+    slider.setRange(0, IDLE_MAX // IDLE_STEP)
+    slider.setPageStep(1)
+    slider.setMinimumHeight(48)
+    slider.setValue(round(seconds / IDLE_STEP))
+
+    def changed(i):
+        num.setText(timeout_text(i * IDLE_STEP))
+        if not slider.isSliderDown():          # 点轨道或键盘：直接生效
+            on_set(i * IDLE_STEP)
+
+    slider.valueChanged.connect(changed)
+    slider.sliderReleased.connect(lambda: on_set(slider.value() * IDLE_STEP))
+    return slider
+
+
 def open_settings(ov: Overlay, settings: dict, on_change, dim_available, preview,
                   locations=None, names=None, place: str = "") -> None:
     """待机屏设置：超时、变暗、室外天气、预览。on_change(键, 值) 由窗口处理并保存；
@@ -344,8 +372,7 @@ def open_settings(ov: Overlay, settings: dict, on_change, dim_available, preview
     head.addWidget(IconCircle("mode"))
     head.addWidget(_label(tr("待机屏幕"), "row"), 1)
     v.addLayout(head)
-    opts = [(t, tr("从不") if t == 0 else f"{t // 60} {tr('分钟')}") for t in IDLE_TIMEOUTS]
-    v.addLayout(_pill_grid(opts, settings["idle_timeout"], lambda t: on_change("idle_timeout", t), 3))
+    v.addWidget(_timeout_slider(head, settings["idle_timeout"], lambda t: on_change("idle_timeout", t)))
     lay.addWidget(sec)
 
     sec2, v2 = _section()
