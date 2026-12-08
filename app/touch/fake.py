@@ -70,6 +70,16 @@ class FakeService:
     def icon_file(self, model, url):
         return None
 
+    def set_power_state(self, did, state):
+        self._wait()
+        self.state[did] = state
+
+    def cloud_request(self, uri, data):
+        raise RuntimeError("演示数据里没有真实摄像机")
+
+    def local_ip(self, did):
+        return ""
+
     def device_detail(self, did):
         self._wait()
         enum = [{"value": 0, "description": "Auto", "desc_zh_cn": "自动"},

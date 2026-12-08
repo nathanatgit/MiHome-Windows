@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
 
+from app.touch import store
 from app.touch.i18n import opt_label, pick, tr
 from app.touch.theme import ACCENT, BUSY, DIM_ON, INK_ON, LIGHT, SHEET_ACCENT
 
@@ -56,6 +57,39 @@ def build_quick(detail) -> list[Quick]:
     return (ranges + enums + bools)[:_QMAX]
 
 
+def is_camera(model: str) -> bool:
+    return ".camera." in (model or "")
+
+
+# ---------- 摄像机大卡片里的小画面 ----------
+
+@dataclass
+class CameraPreview:
+    """当前这台正在预览（或刚预览失败）的摄像机。"""
+
+    did: str
+    image: object = None      # QImage
+    note: str = ""
+    active: bool = False      # True 时按钮是「停止」
+
+
+def preview_area(w: float, h: float) -> QRectF:
+    """小画面区域（卡片局部坐标）。"""
+    return QRectF(20, _Q_TOP - 4, w - 40, h - _Q_TOP - 16)
+
+
+PTZ_BUTTONS = ("left", "right", "up", "down")   # 播放中浮在画面四边的云台键
+
+
+def preview_buttons(w: float, h: float) -> dict[str, QPointF]:
+    a = preview_area(w, h)
+    c = a.center()
+    return {"play": c, "stop": QPointF(a.left() + 30, a.bottom() - 30),
+            "zoom": QPointF(a.right() - 30, a.bottom() - 30),
+            "left": QPointF(a.left() + 28, c.y()), "right": QPointF(a.right() - 28, c.y()),
+            "up": QPointF(c.x(), a.top() + 28), "down": QPointF(c.x(), a.bottom() - 28)}
+
+
 def power_center(cell_w: float) -> QPointF:
     """电源键圆心（卡片局部坐标）。"""
     return QPointF(cell_w - 44, 44)
@@ -78,6 +112,8 @@ class CardPainter:
         self.quick: dict[str, list[Quick]] = {}      # did -> 大卡片上的控件
         self.ctl_busy: set[tuple[str, str]] = set()  # 正在等云端返回的 (did, 属性名)
         self.phase = 0
+        self.preview: CameraPreview | None = None
+        self._covers: dict = {}        # did -> 上次画面的模糊图（None 表示还没看过）
         self._title = QFont("Microsoft YaHei UI", 12, QFont.Weight.DemiBold)
         self._sub = QFont("Microsoft YaHei UI", 9)
         self._chip = QFont("Microsoft YaHei UI", 10)
@@ -143,12 +179,104 @@ class CardPainter:
         p.setFont(self._sub)
         p.drawText(QRectF(x, card.top() + 52, w, 22), Qt.AlignmentFlag.AlignVCenter,
                    QFontMetrics(self._sub).elidedText(sub, Qt.TextElideMode.ElideRight, w))
-        self._draw_quick(p, dev, r, ink, dim, is_on)
+        if self.has_preview(dev):
+            self._draw_preview(p, dev, r)
+        else:
+            self._draw_quick(p, dev, r, ink, dim, is_on)
+
+    # ---------- 摄像机小画面 ----------
+
+    def cover(self, did: str):
+        if did not in self._covers:
+            self._covers[did] = store.load_thumb(did)
+        return self._covers[did]
+
+    def set_cover(self, did: str, image) -> None:
+        self._covers[did] = store.save_thumb(did, image)
+
+    def has_preview(self, dev) -> bool:
+        return dev.online and self.sizes.get(dev.did) == "large" and is_camera(dev.model)
+
+    def _preview_shown(self, dev) -> tuple[CameraPreview | None, list[str]]:
+        """(该卡片的预览状态, 要画的按钮)。摄像机关着时只能放大（进画面页里打开）。"""
+        view = self.preview if self.preview is not None and self.preview.did == dev.did else None
+        if self.power.get(dev.did) is False:
+            return None, ["zoom"]
+        if view is None or not view.active:
+            return view, ["play", "zoom"]
+        return view, ["stop", "zoom", *(PTZ_BUTTONS if view.image is not None else ())]
+
+    def preview_hit(self, dev, w: float, h: float, pos: QPointF) -> str | None:
+        """点在小画面的哪个按钮上：play / stop / zoom。"""
+        if not self.has_preview(dev):
+            return None
+        centers = preview_buttons(w, h)
+        for name in self._preview_shown(dev)[1]:
+            c = centers[name]
+            if math.hypot(pos.x() - c.x(), pos.y() - c.y()) <= (28 if name in PTZ_BUTTONS else POWER_HIT):
+                return name
+        return None
+
+    def _draw_preview(self, p: QPainter, dev, r: QRectF) -> None:
+        area = preview_area(r.width(), r.height())
+        view, buttons = self._preview_shown(dev)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("black"))
+        p.drawRoundedRect(area, 14, 14)
+        live = view.image if view is not None else None
+        image = live if live is not None else self.cover(dev.did)   # 没在播放：上次画面的模糊图
+        if image is not None:
+            s = min(area.width() / image.width(), area.height() / image.height())
+            w, h = image.width() * s, image.height() * s
+            box = QRectF(area.center().x() - w / 2, area.center().y() - h / 2, w, h)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            p.drawImage(box, image)
+            if live is None:
+                p.fillRect(box, QColor(0, 0, 0, 70))   # 压暗一点，按钮和文字看得清
+        note = tr("摄像机已关闭") if self.power.get(dev.did) is False else (view.note if view else "")
+        if note:
+            p.setPen(QColor("#aeaeb2"))
+            p.setFont(self._chip)
+            # 有「播放」键占着正中时，说明写在上半部分
+            box = QRectF(area.left() + 12, area.top() + 8, area.width() - 24,
+                         area.height() / 2 - 40 if "play" in buttons else area.height() - 16)
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, note)
+        centers = preview_buttons(r.width(), r.height())
+        for name in buttons:
+            c = centers[name]
+            radius = 30 if name == "play" else 20 if name in PTZ_BUTTONS else 22
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(60, 60, 64, 150 if name in PTZ_BUTTONS else 190))
+            p.drawEllipse(c, radius, radius)
+            if name in PTZ_BUTTONS:
+                dx, dy = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}[name]
+                p.setBrush(QColor("white"))
+                p.drawPolygon([QPointF(c.x() + 8 * dx, c.y() + 8 * dy),
+                               QPointF(c.x() - 5 * dx + 7 * dy, c.y() - 5 * dy + 7 * dx),
+                               QPointF(c.x() - 5 * dx - 7 * dy, c.y() - 5 * dy - 7 * dx)])
+            elif name == "play":
+                p.setBrush(QColor("white"))
+                p.drawPolygon([QPointF(c.x() - 8, c.y() - 12), QPointF(c.x() - 8, c.y() + 12),
+                               QPointF(c.x() + 13, c.y())])
+            elif name == "stop":
+                p.setBrush(QColor("white"))
+                p.drawRoundedRect(QRectF(c.x() - 7, c.y() - 7, 14, 14), 2, 2)
+            else:                       # 放大：四个角
+                pen = QPen(QColor("white"), 2.4)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                for dx in (-1, 1):
+                    for dy in (-1, 1):
+                        corner = QPointF(c.x() + 9 * dx, c.y() + 9 * dy)
+                        p.drawLine(corner, QPointF(corner.x() - 6 * dx, corner.y()))
+                        p.drawLine(corner, QPointF(corner.x(), corner.y() - 6 * dy))
 
     # ---------- 大卡片上的控件 ----------
 
     def quick_rows(self, dev, w: float, h: float) -> list[tuple[Quick, QRectF]]:
         """按卡片高度能放几行就放几行；返回 (控件, 行矩形，卡片局部坐标)。"""
+        if self.has_preview(dev):      # 摄像机大卡片这块地方放小画面
+            return []
         n = max(0, int((h - 6 - 12 - _Q_TOP) // (_Q_ROW + _Q_GAP)))
         rows, y = [], _Q_TOP
         for q in (self.quick.get(dev.did) or [])[:n]:

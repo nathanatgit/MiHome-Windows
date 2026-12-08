@@ -291,6 +291,25 @@ class MijiaService:
         ordered = sorted(groups.values(), key=lambda g: (-g["speakers"], -g["n"], g["name"]))
         return [(g["coord"][0], g["coord"][1], g["name"]) for g in ordered]
 
+    # ---------- 摄像机 ----------
+
+    @_serialized
+    def cloud_request(self, uri: str, data: dict) -> Any:
+        """用当前登录态向米家云发一个签名请求（摄像机视频会话换密钥用）。"""
+        try:
+            return self._api._request(uri, data)
+        except Exception as exc:
+            raise _wrap_error(exc, "请求米家云失败") from exc
+
+    @_serialized
+    def local_ip(self, did: str) -> str:
+        """设备的局域网地址（云端记录的），没有则返回空串。"""
+        try:
+            devices = self._api.get_devices_list()
+        except Exception as exc:
+            raise _wrap_error(exc, "获取设备地址失败") from exc
+        return next((str(d.get("localip") or "") for d in devices if str(d.get("did")) == did), "")
+
     # ---------- 设备控制 ----------
 
     @_serialized

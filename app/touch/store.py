@@ -6,6 +6,9 @@
 import dataclasses
 import json
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+
 from app.core import _json_store
 from app.core.models import DeviceInfo
 
@@ -61,6 +64,32 @@ def load_cache():
 
 def save_cache(devices, power) -> None:
     _write(_CACHE, {"devices": [dataclasses.asdict(d) for d in devices], "power": power})
+
+
+# ---------- 摄像机大卡片的模糊底图 ----------
+# 只存缩到几十像素的版本：放大后就是模糊画面，磁盘上看不出细节
+
+_THUMB_W = 32
+
+
+def _thumb_file(did: str):
+    return _json_store.data_file(f"touch_camera_{did}.png")
+
+
+def save_thumb(did: str, image: QImage) -> QImage:
+    """把一帧画面缩小后保存，返回放大好的模糊图。"""
+    tiny = image.scaledToWidth(_THUMB_W, Qt.TransformationMode.SmoothTransformation)
+    tiny.save(str(_thumb_file(did)))
+    return _soften(tiny)
+
+
+def load_thumb(did: str) -> QImage | None:
+    tiny = QImage(str(_thumb_file(did)))
+    return None if tiny.isNull() else _soften(tiny)
+
+
+def _soften(tiny: QImage) -> QImage:
+    return tiny.scaledToWidth(_THUMB_W * 6, Qt.TransformationMode.SmoothTransformation)
 
 
 def device_type(dev) -> str:

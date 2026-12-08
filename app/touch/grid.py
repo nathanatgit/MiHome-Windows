@@ -26,6 +26,7 @@ _FRICTION = 0.94          # 每 16ms 的速度衰减
 _MIN_VELOCITY = 40.0      # px/s，低于则停止
 _EDGE = 60                # 拖动时靠近上下边缘自动滚动的范围
 _EDGE_SPEED = 700.0
+_REPEAT_MS = 350          # 按住可连发的按钮时，重复轻点的间隔
 _SWAP_DISTANCE = 24       # 拖动换位后，手指再移动这么远才允许下一次换位（防止大小卡片间来回抖动）
 
 
@@ -45,14 +46,18 @@ class CardGrid(QWidget):
     slider_changed = Signal(int, object, float, bool)  # 卡片序号、滑块描述、0..1 比例、是否松手
 
     def __init__(self, key_of, draw, live, reorderable: bool = True,
-                 span_of=None, slider_at=None, parent=None):
+                 span_of=None, slider_at=None, hold_at=None, parent=None):
         """key_of(item)->稳定 key；draw(painter, rect, item, pressed)；
         live(item)->该卡片是否带动画（转圈/拖滑块），带动画的不走缓存；
-        span_of(item)->(列数, 行数)；slider_at(index, 卡片局部坐标)->(滑块描述, 轨道矩形) 或 None。"""
+        span_of(item)->(列数, 行数)；slider_at(index, 卡片局部坐标)->(滑块描述, 轨道矩形) 或 None；
+        hold_at(index, 卡片局部坐标)->bool：该处按住时连续发轻点，而不是拖动卡片。"""
         super().__init__(parent)
         self._key_of, self._draw, self._live = key_of, draw, live
         self._span_of = span_of or (lambda item: (1, 1))
         self._slider_at = slider_at
+        self._hold_at = hold_at
+        self._repeat = QTimer(self, interval=_REPEAT_MS)
+        self._repeat.timeout.connect(self._on_repeat)
         self._reorderable = reorderable
         self.bg = QColor("#000000")
         self.items: list = []
@@ -61,7 +66,7 @@ class CardGrid(QWidget):
         self._off = 0.0
         self._cols, self._cw, self._x0 = 2, CARD_MIN_W, 0
         # 手势状态
-        self._state = "idle"        # idle / pending / scroll / drag / slider
+        self._state = "idle"        # idle / pending / scroll / drag / slider / repeat
         self._press_pos = QPointF()
         self._press_off = 0.0
         self._pressed = -1
@@ -287,12 +292,15 @@ class CardGrid(QWidget):
     def mouseReleaseEvent(self, e) -> None:
         state, self._state = self._state, "idle"
         self._long.stop()
+        self._repeat.stop()
         if state == "slider":
             self.slider_changed.emit(self._slider[0], self._slider[1], self._ratio(e.position()), True)
             self._slider = None
             return
         old, self._pressed = self._pressed, -1
-        if state == "pending":
+        if state == "repeat":
+            self._invalidate_pressed(old)
+        elif state == "pending":
             self._invalidate_pressed(old)
             if old >= 0:
                 self.tapped.emit(old, e.position() - self._card_rect(old).topLeft())
@@ -323,6 +331,11 @@ class CardGrid(QWidget):
     def _begin_drag(self) -> None:
         if self._state != "pending" or self._pressed < 0:
             return
+        if self._hold_at is not None and self._hold_at(self._pressed, self._press_in_card()):
+            self._state = "repeat"
+            self._repeat.start()
+            self._on_repeat()
+            return
         self._state = "drag"
         self._drag_i = self._pressed
         self._pressed = -1
@@ -332,6 +345,16 @@ class CardGrid(QWidget):
         self._last_tick = time.monotonic()
         self._tick.start()
         self.update()
+
+    def _press_in_card(self) -> QPointF:
+        return self._press_pos - self._card_rect(self._pressed).topLeft()
+
+    def _on_repeat(self) -> None:
+        i = self._pressed
+        if self._state != "repeat" or not 0 <= i < len(self.items) or not self._hold_at(i, self._press_in_card()):
+            self._repeat.stop()      # 按钮没了（比如画面停了）就别再发，免得点到卡片别的地方
+            return
+        self.tapped.emit(i, self._press_in_card())
 
     def _reorder_to(self, pos: QPointF) -> None:
         """手指经过别的卡片时，被拖动的卡片实时换到那个位置。"""

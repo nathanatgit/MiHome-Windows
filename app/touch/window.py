@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from app.core import name_override_store
 from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
 from app.touch import i18n, names as tnames, sheet, store, weather
-from app.touch.cards import SIZES, CardPainter, build_quick, power_hit
+from app.touch.cards import PTZ_BUTTONS, SIZES, CardPainter, build_quick, is_camera, power_hit
 from app.touch.i18n import tr
 from app.touch.brightness import Brightness
 from app.touch.grid import CardGrid, touch_scroll
@@ -179,8 +179,10 @@ class TouchWindow(QMainWindow):
 
         busy = self.cp.busy
         self.dev_grid = CardGrid(
-            lambda d: d.did, self.cp.draw_device, lambda d: d.did in busy or d.did == self._sliding,
-            span_of=lambda d: SIZES[self.cp.sizes.get(d.did, "small")], slider_at=self._slider_at)
+            lambda d: d.did, self.cp.draw_device, lambda d: (d.did in busy or d.did == self._sliding
+                                   or (self.cp.preview is not None and d.did == self.cp.preview.did)),
+            span_of=lambda d: SIZES[self.cp.sizes.get(d.did, "small")], slider_at=self._slider_at,
+            hold_at=self._ptz_at)
         self.dev_grid.tapped.connect(self._on_device_tap)
         self.dev_grid.slider_changed.connect(self._on_slider)
         self.dev_grid.reordered.connect(self._on_reordered)
@@ -197,6 +199,8 @@ class TouchWindow(QMainWindow):
         self.overlay = Overlay(root)
         self.overlay.setGeometry(root.rect())
         self._root = root
+        self.camera = None      # 摄像机画面页，第一次打开时才创建（连带加载视频解码库）
+        self.preview = None     # 大卡片里的小画面播放器，同样第一次播放时才创建
         self.cover = IdleCover(self)
         self.cover.dismissed.connect(self._cover_dismiss)
         self.cover.pages_changed.connect(self._cover_pages)
@@ -242,6 +246,8 @@ class TouchWindow(QMainWindow):
         if self.cover.isVisible():
             self.cover.setGeometry(self.rect())
         self.overlay.setGeometry(self._root.rect())
+        if self.camera is not None:
+            self.camera.setGeometry(self._root.rect())
 
     # ---------- 待机屏 ----------
 
@@ -257,6 +263,8 @@ class TouchWindow(QMainWindow):
 
     def show_cover(self) -> None:
         self.overlay.hide()
+        self._close_camera()
+        self._stop_preview()
         c = self.cover
         c.left, c.right = self.settings["idle_left"], self.settings["idle_right"]
         c.set_data(show_outdoor=self.settings["outdoor_weather"], weather=self._weather,
@@ -553,6 +561,8 @@ class TouchWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         keep_awake(False)
+        self._close_camera()
+        self._stop_preview()
         self._jobs.shutdown()
         QApplication.instance().removeEventFilter(self)
         self.cover.stop()
@@ -569,6 +579,8 @@ class TouchWindow(QMainWindow):
                 self._cover_dismiss()
             elif self.overlay.isVisible():
                 self.overlay.hide()
+            elif self.camera is not None and self.camera.isVisible():
+                self._close_camera()
             elif self.isFullScreen():
                 self.set_fullscreen(False)
 
@@ -824,10 +836,63 @@ class TouchWindow(QMainWindow):
         current = self.cp.power.get(dev.did)
         if current is not None and power_hit(pos, r.width()):
             self._toggle(dev, current)
+        elif is_camera(dev.model):
+            hit = self.cp.preview_hit(dev, r.width(), r.height(), pos)
+            if hit == "play":
+                self._play_preview(dev)
+            elif hit == "stop":
+                self._stop_preview()
+            elif hit in PTZ_BUTTONS:
+                self.preview.motor(hit)
+            else:                               # 放大按钮或卡片其它位置：进画面页
+                self.open_camera(dev)
         else:
-            open_detail(self.overlay, self._svc, self._jobs, dev,
-                        self.cp.icons.get(dev.model), current, self._sheet_power,
-                        self.cp.sizes.get(dev.did, "small"), lambda k, did=dev.did: self._on_size(did, k))
+            self._open_detail(dev)
+
+    def _open_detail(self, dev) -> None:
+        open_detail(self.overlay, self._svc, self._jobs, dev,
+                    self.cp.icons.get(dev.model), self.cp.power.get(dev.did), self._sheet_power,
+                    self.cp.sizes.get(dev.did, "small"), lambda k, did=dev.did: self._on_size(did, k))
+
+    # ---------- 摄像机 ----------
+
+    def _play_preview(self, dev) -> None:
+        if self.preview is None:
+            try:
+                from app.touch.preview import PreviewPlayer
+            except ImportError as exc:
+                self.status.setText(tr("缺少视频组件：") + str(exc))
+                return
+            self.preview = PreviewPlayer(self, self._svc, self.dev_grid, self.cp)
+        self.preview.start(dev.did)
+
+    def _stop_preview(self) -> None:
+        if self.preview is not None:
+            self.preview.stop()
+
+    def open_camera(self, dev) -> None:
+        self._stop_preview()            # 同一时间只连一路
+        if self.camera is None:
+            try:
+                from app.touch.camera import CameraScreen
+            except ImportError as exc:          # 没装视频 / 音频组件时退回普通详情
+                self.status.setText(tr("缺少视频组件：") + str(exc))
+                self._open_detail(dev)
+                return
+            self.camera = CameraScreen(self._root, self._svc, self._jobs)
+            self.camera.on_power = self._sheet_power
+            self.camera.on_settings = self._open_detail
+            self.camera.on_last_frame = self._camera_frame
+        self.camera.open(dev)
+
+    def _camera_frame(self, did: str, image) -> None:
+        """画面页断开时的最后一帧：也用作大卡片的模糊底图。"""
+        self.cp.set_cover(did, image)
+        self.dev_grid.invalidate(did)
+
+    def _close_camera(self) -> None:
+        if self.camera is not None and self.camera.isVisible():
+            self.camera.close_screen()
 
     # ---------- 大卡片：卡片上的快捷控件 ----------
 
@@ -880,6 +945,11 @@ class TouchWindow(QMainWindow):
 
             self._jobs.submit(lambda did=d.did, qs=qs: self._svc.read_props(did, [q.name for q in qs]), ok)
 
+    def _ptz_at(self, index: int, pos) -> bool:
+        """按住的是小画面上的云台键：长按时连续转动，而不是拖动卡片。"""
+        r = self.dev_grid._card_rect(index)
+        return self.cp.preview_hit(self.dev_grid.items[index], r.width(), r.height(), pos) in PTZ_BUTTONS
+
     def _slider_at(self, index: int, pos):
         dev = self.dev_grid.items[index]
         if not dev.online or self.cp.sizes.get(dev.did, "small") == "small":
@@ -929,9 +999,12 @@ class TouchWindow(QMainWindow):
                           ok, err, priority=PRIORITY_CONTROL)
 
     def _sheet_power(self, did: str, new_state: bool) -> None:
-        """详情里的电源键写入成功后，同步卡片。"""
+        """详情里的电源键写入成功后，同步卡片（和打开着的摄像机画面页）。"""
         self.cp.power[did] = new_state
         self.dev_grid.invalidate(did)
+        cam = self.camera
+        if cam is not None and cam.dev is not None and cam.dev.did == did and cam.power != new_state:
+            cam.power_changed(new_state)
 
     def _toggle(self, dev, current: bool) -> None:
         did = dev.did

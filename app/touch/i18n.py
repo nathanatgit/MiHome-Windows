@@ -35,6 +35,23 @@ EN = {
     '这个设备的名称是英文。名称来自米家云端，Touch 里不能直接改名。请在米家 App 里修改设备名称，再回到这里点「刷新」；也可以在原版界面里设置本地名称（两边共用）。':
         "This device name is in English. Names come from the Mi Home cloud and can't be edited in Touch. Rename the device in the Mi Home app, then tap Refresh here. A local name set in the original window also works (shared).",
     "正在查找位置…": "Looking for locations…",
+    "缺少视频组件：": "Missing video component: ",
+    "标清": "SD",
+    "超清": "UHD",
+    "声音": "Sound",
+    "按住说话": "Hold to talk",
+    "正在连接摄像机…": "Connecting to camera…",
+    "摄像机已关闭": "Camera is off",
+    "打开摄像机": "Turn camera on",
+    "关闭摄像机": "Turn camera off",
+    "请说话": "Speak now",
+    "摄像机拒绝了对讲": "Camera refused talk",
+    "重试": "Retry",
+    "没有可用的扬声器": "No speaker available",
+    "无法打开扬声器": "Can't open the speaker",
+    "没有可用的麦克风": "No microphone available",
+    "无法打开麦克风（检查 Windows 的麦克风权限）": "Can't open the microphone (check Windows microphone permission)",
+    "正在接通…": "Connecting…",
 }
 
 
