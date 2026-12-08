@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from app.core import name_override_store
 from app.core.jobs import PRIORITY_CONTROL, PRIORITY_IDLE, JobExecutor
-from app.touch import i18n, sheet, store, weather
+from app.touch import i18n, names as tnames, sheet, store, weather
 from app.touch.cards import SIZES, CardPainter, build_quick, power_hit
 from app.touch.i18n import tr
 from app.touch.brightness import Brightness
@@ -536,6 +537,7 @@ class TouchWindow(QMainWindow):
             devices, power = store.load_cache()
             if devices:
                 self.all_devices = devices
+                tnames.apply_custom(devices, name_override_store.load_all())
                 self.cp.power.update(power)
                 self._devices_changed()
                 self._enter_main(refresh=False)
@@ -635,11 +637,37 @@ class TouchWindow(QMainWindow):
 
     def _on_devices(self, devices: list) -> None:
         self.all_devices = devices
+        self._apply_names()
         self._set_home_label()
         self._devices_changed()
         self.status.setText("")
         self._refresh_states()
         self._load_icons(devices)
+
+    def _apply_names(self) -> None:
+        """显示名：本地自定义名优先，其次未改名英文设备的中文产品名。"""
+        tnames.apply_custom(self.all_devices, name_override_store.load_all())
+        self._localize_names()
+
+    def _localize_names(self) -> bool:
+        """未改名的英文设备用中文产品名替换（只读缓存，不联网；返回是否有变化）。
+
+        数据来源与原版一致：规格缓存里的产品名（状态刷新时会加载），以及原版已解析并落盘的产品页名称。
+        规格要等状态刷新加载过才有，所以列表刚到时可能还是英文，状态刷新完成后会再来一次。
+        """
+        overrides = name_override_store.load_all()
+        todo = tnames.candidates(self.all_devices, overrides)
+        if not todo:
+            return False
+        now = {d.did: d.name for d in todo}
+        repl = self._svc.localized_product_names(list(now), now)
+        by_model = {d.model: d.did for d in todo}
+        for model, name in self._svc.cached_product_page_names(sorted(by_model)).items():
+            repl[by_model[model]] = name
+        if not tnames.apply_localized(self.all_devices, repl, overrides):
+            return False
+        self.dev_grid.invalidate()
+        return True
 
     def _devices_changed(self) -> None:
         self._rebuild_rooms()
@@ -671,6 +699,7 @@ class TouchWindow(QMainWindow):
             left[0] -= 1
             if left[0] == 0:
                 self._state_loading = False
+                self._localize_names()
                 store.save_cache(self.all_devices, self.cp.power)
                 self.dev_grid.invalidate()
                 self._apply_view()

@@ -421,6 +421,111 @@ check(wx.fetch_place(34.2, 108.9, "zh", get_json=place_get) == "雁塔区" and l
       "地名：BigDataCloud 失败时退到 Nominatim")
 check(wx.fetch_ip_location(get_json=lambda u, p: {"loc": "30.5,120.25", "city": "x"}) == (30.5, 120.25), "网络定位：解析 ipinfo 的 loc")
 
+# ---- 设备显示名：自定义名优先，其次未改名英文设备的中文产品名 ----
+from app.touch import names as tn
+
+
+def _nd(did, name, model="m", cloud=""):
+    return _DeviceInfo(did=did, name=name, model=model, home_name="h", room_name="r", online=True, cloud_name=cloud)
+
+
+nd = [_nd("111", "Mi AI Speaker Play Plus", "xiaomi.wifispeaker.l05c"), _nd("222", "客厅灯", "yeelink.light"),
+      _nd("333", "F_Office", "router"), _nd("444", "Mi AI Speaker", "xiaomi.wifispeaker.lx06"),
+      _nd("555", "Mi AI Speaker", "xiaomi.wifispeaker.lx06"), _nd("666", "NoModel", "")]
+tn.apply_custom(nd, {"333": "办公室路由"})
+check(nd[2].name == "办公室路由" and nd[2].cloud_name == "F_Office" and nd[0].name == nd[0].cloud_name == "Mi AI Speaker Play Plus",
+      "显示名：本地自定义名覆盖显示名，云端名另存")
+tn.apply_custom(nd, {})
+check(nd[2].name == "F_Office", "显示名：自定义名清除后恢复云端名")
+tn.apply_custom(nd, {"333": "办公室路由"})
+check([d.did for d in tn.candidates(nd, {"333": "办公室路由"})] == ["111", "444", "555"],
+      "显示名：只有纯英文、有型号、没有自定义名的设备才尝试中文化")
+check([d.did for d in tn.candidates(nd, {})] == ["111", "444", "555"], "显示名：「F_Office」这类用户自己起的名字不参与中文化（即使没有自定义名）")
+check(all(not tn.looks_default(x) for x in ("FLAB", "F_Office", "Nathan", "Nathan@Mi", "Nathan@MiBox3s", "")) and
+      all(tn.looks_default(x) for x in ("Mi AI Speaker Play Plus", "Xiaomi Smart Door Lock 2", "TV Remote Control 2")),
+      "显示名：单词名、带 @ _ 的视为用户自定名；多词产品名视为默认名")
+repl = {"111": "小米小爱音箱 Play 增强版", "444": "小米小爱音箱", "555": "小米小爱音箱", "333": "路由器"}
+check(tn.apply_localized(nd, repl, {"333": "办公室路由"}) is True, "显示名：中文化有变化时返回 True")
+check(nd[0].name == "小米小爱音箱 Play 增强版" and nd[0].cloud_name == nd[0].name, "显示名：英文默认名换成中文产品名，cloud_name 同步")
+check(nd[2].name == "办公室路由", "显示名：有自定义名的设备不会被中文产品名覆盖")
+raw = _nd("888", "Nathan@Mi", "xiaomi.router.ra72")
+tn.apply_localized([raw], {"888": "小米路由器AX6000"}, {})
+check(raw.name == "Nathan@Mi", "显示名：即使替换表里有，用户自己起的英文名也不会被产品名替换")
+check(nd[1].name == "客厅灯", "显示名：已是中文的名字不受影响")
+check(nd[3].name == "小米小爱音箱·444" and nd[4].name == "小米小爱音箱·555", "显示名：同型号多台同名时追加 did 尾号区分")
+check(tn.apply_localized(nd, repl, {"333": "办公室路由"}) is False, "显示名：再次应用没有变化时返回 False")
+
+# 窗口：列表刷新后套用中文名；本地自定义名优先；状态刷新后（规格缓存加载完）再中文化一次
+from app.core import name_override_store as _nos
+
+svc_n = FakeService(delay=0.0, count=12)
+svc_n.devices[3].name = "Mi AI Speaker Play Plus"
+svc_n.devices[5].name = "F_Office"
+svc_n.name_map = {svc_n.devices[3].did: "小米小爱音箱 Play 增强版", svc_n.devices[5].did: "小米路由器"}
+_nos.set_name(svc_n.devices[5].did, "办公室路由")
+wn = LiteWindow if False else TouchWindow
+wn = wn(svc_n, state_refresh_ms=0, list_refresh_ms=0, use_cache=False)
+wn.resize(1000, 700)
+wn.show()
+wn.start()
+check(pump(lambda: any(d.did == svc_n.devices[3].did and d.name == "小米小爱音箱 Play 增强版" for d in wn.all_devices)),
+      "窗口：未改名的英文设备显示中文产品名")
+byname = {d.did: d.name for d in wn.all_devices}
+check(byname[svc_n.devices[5].did] == "办公室路由", "窗口：本地自定义名优先于中文产品名")
+check(byname[svc_n.devices[0].did] == svc_n.devices[0].name, "窗口：其它设备名不变")
+check(any(it.name == "小米小爱音箱 Play 增强版" for it in wn.dev_grid.items), "窗口：卡片上显示的是中文名")
+# 规格晚到：先是英文，等规格缓存可用后（状态刷新完成）才替换
+svc_n.devices[7].name = "Yeelight Strip"
+late = svc_n.devices[7].did
+wn.refresh()
+# refresh 是异步的：要等到新名字真的出现（而不是列表里还是旧名字时就通过），再等状态刷新结束
+check(pump(lambda: next(d.name for d in wn.all_devices if d.did == late) == "Yeelight Strip"), "窗口：规格缓存里还没有它时保持云端英文名")
+pump(lambda: not wn._state_loading)
+svc_n.name_map[late] = "易来灯带"
+wn._state_loading = False
+wn._refresh_states()
+check(pump(lambda: next(d.name for d in wn.all_devices if d.did == late) == "易来灯带"), "窗口：状态刷新后规格可用，英文名换成中文")
+
+# ---- 二级卡片：英文设备名后面的「?」提示 ----
+eng = svc_n.devices[9]
+eng.name = "Mi Smart Plug"                      # 没有中文名来源，保持英文
+wn.refresh()
+check(pump(lambda: any(d.did == eng.did and d.name == "Mi Smart Plug" for d in wn.all_devices)), "提示：英文名设备已加载")
+pump(lambda: not wn._state_loading)
+
+
+def open_card(did):
+    wn.overlay.hide()
+    i = next(k for k, d in enumerate(wn.dev_grid.items) if d.did == did)
+    QTest.mouseClick(wn.dev_grid, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     wn.dev_grid._card_rect(i).topLeft().toPoint() + QPointF(30, 120).toPoint())
+    pump(lambda: False, 0.3)
+
+
+open_card(eng.did)
+ov = wn.overlay
+check(ov.isVisible() and ov.title.text() == "Mi Smart Plug", "提示：打开了英文名设备的二级卡片")
+check(ov.qmark.isVisible() and ov.help_box.isHidden(), "提示：英文名后显示「?」按钮，说明默认收起")
+ov.qmark.click()
+check(not ov.help_box.isHidden() and "米家 App" in ov.help_label.text() and "原版" in ov.help_label.text(), "提示：点「?」展开说明（改名的办法）")
+check(ov.help_box.isVisible(), "提示：说明框真的可见（没有被布局藏起来）")
+ov.qmark.click()
+check(ov.help_box.isHidden(), "提示：再点一下收起")
+ov.qmark.click()
+open_card(next(d.did for d in svc_n.devices if d.online and d.did != eng.did and wn.dev_grid.items and
+               next(x for x in wn.all_devices if x.did == d.did).name.startswith("设备")))
+check(ov.title.text().startswith("设备") and ov.qmark.isHidden() and ov.help_box.isHidden(), "提示：中文名设备没有「?」按钮，换设备后说明也收起")
+from app.touch import i18n as _il
+
+_il.lang = "en"
+open_card(eng.did)
+ov.qmark.click()
+check("Mi Home app" in ov.help_label.text(), "提示：英文界面下说明是英文")
+_il.lang = "zh"
+ov.hide()
+wn.close()
+app.processEvents()
+
 # ---- 室内读数 ----
 class SensorSvc:
     def __init__(self):

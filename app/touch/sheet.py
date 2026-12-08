@@ -142,7 +142,16 @@ class Overlay(QWidget):
         self.subtitle = QLabel()
         self.subtitle.setObjectName("psub")
         self.subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mid.addWidget(self.title)
+        self.qmark = QPushButton("?")          # 英文设备名后面的提示按钮（只有需要时才显示）
+        self.qmark.setObjectName("qmark")
+        self.qmark.clicked.connect(self._toggle_help)
+        trow = QHBoxLayout()
+        trow.setSpacing(8)
+        trow.addStretch(1)
+        trow.addWidget(self.title)
+        trow.addWidget(self.qmark)
+        trow.addStretch(1)
+        mid.addLayout(trow)
         mid.addWidget(self.subtitle)
         spacer = QWidget()
         spacer.setFixedWidth(56)
@@ -150,6 +159,16 @@ class Overlay(QWidget):
         head.addLayout(mid, 1)
         head.addWidget(spacer)
         col.addLayout(head)
+        self.help_box = QFrame()
+        self.help_box.setObjectName("helpbox")
+        hl = QVBoxLayout(self.help_box)
+        hl.setContentsMargins(16, 12, 16, 12)
+        self.help_label = QLabel()
+        self.help_label.setObjectName("help")
+        self.help_label.setWordWrap(True)
+        hl.addWidget(self.help_label)
+        self.help_box.hide()
+        col.addWidget(self.help_box)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -171,9 +190,16 @@ class Overlay(QWidget):
         COLORS.clear()
         COLORS.update(theme)
 
-    def open(self, title: str, subtitle: str = "", tall: bool = True) -> QVBoxLayout:
+    def _toggle_help(self) -> None:
+        self.help_box.setVisible(self.help_box.isHidden())
+
+    def open(self, title: str, subtitle: str = "", tall: bool = True, help_text: str = "") -> QVBoxLayout:
+        """help_text 非空时，标题后显示「?」按钮，点击展开 / 收起这段说明。"""
         self.token += 1
         self.clear()
+        self.help_box.hide()
+        self.help_label.setText(help_text)
+        self.qmark.setVisible(bool(help_text))
         self.title.setText(title)
         self.subtitle.setText(subtitle)
         self.subtitle.setVisible(bool(subtitle))
@@ -196,7 +222,8 @@ class Overlay(QWidget):
         maxw = self.max_width()
         for child in self.panel.findChildren(QWidget):
             child.ensurePolished()  # 样式（字号、内边距）生效后再量，否则会量小
-            child.show()  # 新建的子控件要到下一轮事件循环才显示，未显示的控件布局当作空，会量成 0
+        for child in self.lay.parentWidget().findChildren(QWidget):
+            child.show()  # 新建的子控件要到下一轮事件循环才显示，未显示的控件布局当作空，会量成 0（只处理内容区，别把默认隐藏的提示框也显示出来）
         self.lay.invalidate()
         need = lambda: self.lay.totalMinimumSize().width() + 36  # noqa: E731  36 = 面板左右内边距
         if need() > maxw:
@@ -365,12 +392,21 @@ def open_settings(ov: Overlay, settings: dict, on_change, dim_available, preview
 
 # ---------- 设备详情 ----------
 
+def _rename_hint(name: str) -> str:
+    """名字是英文时返回「怎么改名」的说明，否则返回空串（不显示「?」按钮）。"""
+    if not (name.isascii() and any(ch.isalpha() for ch in name)):
+        return ""
+    return tr("这个设备的名称是英文。名称来自米家云端，Touch 里不能直接改名。"
+              "请在米家 App 里修改设备名称，再回到这里点「刷新」；"
+              "也可以在原版界面里设置本地名称（两边共用）。")
+
+
 def open_detail(ov: Overlay, svc, jobs, dev, icon, state, on_power, size="small", on_size=None) -> None:
     """icon: 设备图标 QPixmap 或 None；state: 当前开关状态或 None；
     on_power(did, new_state): 电源键写入成功后回调，用来同步卡片；
     size / on_size(key): 当前卡片大小（small/wide/large）与修改回调。"""
     sub = f"{dev.room_name}" + ("" if state is None else f" | {tr('已开' if state else '已关')}")
-    lay = ov.open(dev.name, sub)
+    lay = ov.open(dev.name, sub, help_text=_rename_hint(dev.name))
     token = ov.token
     note = _label(tr("加载中…"), "psub")
     note.setAlignment(Qt.AlignmentFlag.AlignCenter)

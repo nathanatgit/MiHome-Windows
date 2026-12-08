@@ -3,6 +3,7 @@
 # Copyright (C) 2026 MiHome-Windows contributors
 """离线假服务：与 MijiaService 的 Touch 所用子集同形，供测试与 --fake 演示。"""
 
+import dataclasses
 import time
 
 from app.core.models import ActionInfo, DeviceDetail, DeviceInfo, PropInfo, SceneInfo
@@ -42,7 +43,7 @@ class FakeService:
 
     def list_devices(self):
         self._wait()
-        return list(self.devices)
+        return [dataclasses.replace(d) for d in self.devices]   # 与真实服务一样每次返回全新的对象
 
     def power_states(self, dids):
         self._wait()
@@ -95,3 +96,9 @@ class FakeService:
     def device_locations(self):
         self.location_calls = getattr(self, "location_calls", 0) + 1
         return [(34.27, 108.95, "客厅音箱"), (31.23, 121.47, "上海的家")]
+
+    def localized_product_names(self, dids, names):
+        return {d: self.name_map[d] for d in dids if d in getattr(self, "name_map", {})}
+
+    def cached_product_page_names(self, models):
+        return {m: n for m, n in getattr(self, "page_names", {}).items() if m in models}

@@ -53,6 +53,10 @@ QFrame#panel QPushButton#pill:checked {{ background: {SHEET_ACCENT}; color: whit
 QFrame#panel QPushButton#pill:disabled {{ color: {t['dim']}; }}
 QFrame#panel QPushButton#tile {{ background: {t['sheet_card']}; border-radius: 22px; padding: 0; min-height: 76px; }}
 QFrame#panel QPushButton#tile:pressed {{ background: {t['sheet_chip']}; }}
+QFrame#panel QPushButton#qmark {{ background: {t['sheet_chip']}; color: {t['dim']}; border-radius: 15px; min-width: 30px; max-width: 30px;
+    min-height: 30px; max-height: 30px; padding: 0; font-size: 17px; font-weight: bold; }}
+QFrame#panel QFrame#helpbox {{ background: {t['sheet_chip']}; border-radius: 16px; }}
+QFrame#panel QLabel#help {{ font-size: 14px; color: {t['ink']}; }}
 QFrame#panel QSlider {{ background: transparent; }}
 QSlider::groove:horizontal {{ height: 14px; background: {t['sheet_track']}; border-radius: 7px; }}
 QSlider::sub-page:horizontal {{ background: {SHEET_ACCENT}; border-radius: 7px; }}

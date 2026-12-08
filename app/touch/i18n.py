@@ -32,6 +32,8 @@ EN = {
     "立即预览待机屏": "Preview idle screen",
     "位置来源": "Location source", "设备位置": "Device location", "网络定位": "Network (IP)",
     "当前位置：": "Current place: ", "未获取": "not available yet", "自动": "Auto",
+    '这个设备的名称是英文。名称来自米家云端，Touch 里不能直接改名。请在米家 App 里修改设备名称，再回到这里点「刷新」；也可以在原版界面里设置本地名称（两边共用）。':
+        "This device name is in English. Names come from the Mi Home cloud and can't be edited in Touch. Rename the device in the Mi Home app, then tap Refresh here. A local name set in the original window also works (shared).",
     "正在查找位置…": "Looking for locations…",
 }
 
