@@ -3,7 +3,7 @@
 # Copyright (C) 2026 MiHome-Windows contributors
 """待机屏：无操作一段时间后盖住整个窗口，显示时间、日期、农历、天气和室内环境。
 
-布局参照 iOS 的待机显示：纯黑底，左右两半屏。每半屏各自上下滑动切换页面，轻点任意位置退出。
+布局参照 iOS 的待机显示：纯黑底，左右两半屏，右上角显示电量和亮度图标（点开是亮度滑块）。每半屏各自上下滑动切换页面，轻点任意位置退出。
 - 左半屏：数字时钟 / 日期大字 / 方形模拟钟 / 圆形模拟钟
 - 右半屏：室外天气 / 室内环境 / 月历
 竖屏时改为上下两半屏。全部自绘，每秒只重绘变化的那一半（模拟钟要走秒针，其余页面每分钟才变）。
@@ -21,13 +21,17 @@ from PySide6.QtWidgets import QWidget
 from app.touch import i18n, lunar
 from app.touch.i18n import tr
 from app.touch.weather import aqi_color, aqi_level, cn_aqi, wmo
+from app.touch.winutil import battery
 
 LEFT_PAGES = ("time", "date", "square", "round")
 RIGHT_PAGES = ("outdoor", "indoor", "calendar")
 
 WHITE, DIM, RED, ORANGE = QColor("#ffffff"), QColor("#8e8e93"), QColor("#ff453a"), QColor("#ff9f0a")
+GREEN = QColor("#30d158")
 _SWIPE_MIN = 40      # 竖向滑动超过这么多像素算翻页
 _TAP_MAX = 20        # 移动不超过这么多像素算轻点
+_SLIDER_HIDE_MS = 4000  # 亮度滑块无操作多久后收起
+_LEVEL_MIN = 5       # 滑块下限：不让屏幕黑到看不见
 
 _WEEK_ZH = "一二三四五六日"
 _WEEK_EN = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -156,11 +160,16 @@ def draw_weather_icon(p: QPainter, r: QRectF, kind: str, is_day: bool = True) ->
 class IdleCover(QWidget):
     dismissed = Signal()          # 用户轻点退出
     pages_changed = Signal(int, int)  # (左页, 右页)，用于记住停留的页面
+    brightness_opened = Signal()      # 亮度滑块打开：需要读当前亮度（用 set_level 回填）
+    brightness_changed = Signal(int)  # 拖动中的新亮度
+    brightness_released = Signal(int)  # 松手时的亮度
+    brightness_closed = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
         self.left = self.right = 0
         self.now = datetime.now          # 测试时可替换
+        self.battery = battery           # 同上
         self.weather = None              # app.touch.weather.Weather
         self.weather_note = ""           # 取不到天气时显示的说明（如「正在获取天气…」）
         self.show_outdoor = True
@@ -170,6 +179,11 @@ class IdleCover(QWidget):
         self._last = None
         self._timer = QTimer(self, interval=1000)
         self._timer.timeout.connect(self._tick)
+        self.slider_open = False
+        self.level = None                # None 读取中 / False 不支持 / 1–100
+        self._dragging = False
+        self._slider_timer = QTimer(self, singleShot=True, interval=_SLIDER_HIDE_MS)
+        self._slider_timer.timeout.connect(self.close_slider)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setCursor(Qt.CursorShape.BlankCursor)
         self.hide()
@@ -184,6 +198,7 @@ class IdleCover(QWidget):
         self._timer.start()
 
     def stop(self) -> None:
+        self.close_slider()
         self._timer.stop()
         self.hide()
 
@@ -217,12 +232,88 @@ class IdleCover(QWidget):
     def resizeEvent(self, e) -> None:
         self.update()
 
+    # ---------- 亮度滑块 ----------
+
+    def _pad(self) -> float:
+        return min(self.width(), self.height()) * 0.04
+
+    def sun_center(self) -> QPointF:
+        pad = self._pad()
+        battery_w = pad * 3.2 if self.battery() is not None else 0     # 给电量留出固定宽度
+        return QPointF(self.width() - pad * 1.4 - battery_w, pad * 0.55)
+
+    def slider_rect(self) -> QRectF:
+        pad = self._pad()
+        w = min(self.width() - 2 * pad, pad * 13)
+        return QRectF(self.width() - pad - w, pad * 1.5, w, pad * 2)
+
+    def _track(self) -> QRectF:
+        r, pad = self.slider_rect(), self._pad()
+        return QRectF(r.left() + pad * 0.8, r.center().y() - pad * 0.15, r.width() - pad * 4.2, pad * 0.3)
+
+    def _update_slider(self) -> None:
+        # 只重绘滑块圆角以内的部分：这块完全不透明，不用连带重画下面的半屏内容
+        self.update(self.slider_rect().adjusted(self._pad() * 0.6, 1, -self._pad() * 0.6, -1).toAlignedRect())
+
+    def open_slider(self) -> None:
+        self.slider_open, self.level = True, None
+        self._slider_timer.start()
+        self.update(self.slider_rect().toAlignedRect())
+        self.brightness_opened.emit()
+
+    def close_slider(self) -> None:
+        if not self.slider_open:
+            return
+        self.slider_open = self._dragging = False
+        self._slider_timer.stop()
+        self.update()
+        self.brightness_closed.emit()
+
+    def set_level(self, level) -> None:
+        """回填当前亮度（False = 不支持）；用户已经拖过就不覆盖。"""
+        if self.slider_open and self.level is None:
+            self.level = level
+            self._update_slider()
+
+    def _drag_to(self, x: float) -> None:
+        if self.level is False:
+            return
+        t = self._track()
+        level = max(_LEVEL_MIN, min(100, round((x - t.left()) / t.width() * 100)))
+        if level != self.level:
+            self.level = level
+            self._update_slider()
+            self.brightness_changed.emit(level)
+
     # ---------- 手势 ----------
 
     def mousePressEvent(self, e) -> None:
-        self._press = e.position()
+        at = self._press = e.position()
+        d = at - self.sun_center()
+        on_sun = max(abs(d.x()), abs(d.y())) <= self._pad() * 1.1     # 点按区域比图标大
+        if self.slider_open:
+            self._press = None
+            if self.slider_rect().contains(at):
+                self._dragging = True
+                self._slider_timer.stop()
+                self._drag_to(at.x())
+            else:
+                self.close_slider()       # 点别处只收起滑块，不退出待机
+        elif on_sun:
+            self._press = None
+            self.open_slider()
+
+    def mouseMoveEvent(self, e) -> None:
+        if self._dragging:
+            self._drag_to(e.position().x())
 
     def mouseReleaseEvent(self, e) -> None:
+        if self._dragging:
+            self._dragging = False
+            self._slider_timer.start()
+            if self.level:
+                self.brightness_released.emit(self.level)
+            return
         if self._press is None:
             return
         p0, self._press = self._press, None
@@ -252,6 +343,9 @@ class IdleCover(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.fillRect(e.rect(), QColor("#000000"))
+        if self.slider_open and self.slider_rect().adjusted(self._pad() * 0.5, 0, -self._pad() * 0.5, 0).contains(QRectF(e.rect())):
+            self._draw_slider(p)          # 拖动时的局部重绘：只画滑块
+            return
         n = self.now()
         left, right = self._panes()
         for rect, page, pages, idx in ((left, LEFT_PAGES[self.left], LEFT_PAGES, self.left),
@@ -260,6 +354,62 @@ class IdleCover(QWidget):
                 continue
             getattr(self, "_draw_" + page)(p, rect, n)
             self._dots(p, rect, len(pages), idx)
+        if e.rect().top() < left.top():
+            self._draw_battery(p, right)
+            self._draw_sun(p, self.sun_center(), self._pad() * 0.17, DIM)
+        if self.slider_open:
+            self._draw_slider(p)
+
+    def _draw_sun(self, p: QPainter, c: QPointF, rad: float, color) -> None:
+        p.setPen(_RoundPen(color, rad * 0.35))
+        for i in range(8):
+            dx, dy = math.cos(math.radians(i * 45)), math.sin(math.radians(i * 45))
+            p.drawLine(QPointF(c.x() + dx * rad * 1.5, c.y() + dy * rad * 1.5),
+                       QPointF(c.x() + dx * rad * 1.95, c.y() + dy * rad * 1.95))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(c, rad, rad)
+
+    def _draw_slider(self, p: QPainter) -> None:
+        r, t, pad = self.slider_rect(), self._track(), self._pad()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1c1c1e"))
+        p.drawRoundedRect(r, pad * 0.6, pad * 0.6)
+        if self.level is False:
+            _ink_text(p, r, tr("亮度不可调"), pad * 0.65, DIM)
+            return
+        p.setBrush(QColor("#48484a"))
+        p.drawRoundedRect(t, t.height() / 2, t.height() / 2)
+        if self.level:
+            x = t.left() + t.width() * self.level / 100
+            p.setBrush(WHITE)
+            p.drawRoundedRect(QRectF(t.left(), t.top(), x - t.left(), t.height()), t.height() / 2, t.height() / 2)
+            p.drawEllipse(QPointF(x, t.center().y()), pad * 0.45, pad * 0.45)
+        _ink_text(p, QRectF(t.right() + pad * 0.6, r.top(), r.right() - t.right() - pad * 1.3, r.height()),
+                  f"{self.level}%" if self.level else "…", pad * 0.65, WHITE, "r")
+
+    def _draw_battery(self, p: QPainter, right: QRectF) -> None:
+        """右上角的电量：百分比 + 电池图标。画在半屏上方的留白里，不影响内容排版。"""
+        state = self.battery()
+        if state is None:
+            return
+        percent, plugged = state
+        pad = self._pad()
+        h = pad * 0.46                                      # 图标高度
+        x1, cy = self.width() - pad, pad * 0.55
+        body = QRectF(x1 - h * 2.1, cy - h / 2, h * 1.9, h)
+        color = GREEN if plugged else RED if percent <= 20 else WHITE
+        p.setPen(QPen(DIM, max(1.0, h * 0.1)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(body, h * 0.25, h * 0.25)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(DIM)
+        p.drawRoundedRect(QRectF(body.right() + h * 0.08, cy - h * 0.18, h * 0.14, h * 0.36), h * 0.07, h * 0.07)
+        inner = body.adjusted(h * 0.18, h * 0.18, -h * 0.18, -h * 0.18)
+        p.setBrush(color)
+        p.drawRect(QRectF(inner.left(), inner.top(), inner.width() * percent / 100, inner.height()))
+        _ink_text(p, QRectF(right.left(), cy - h, body.left() - h * 0.4 - right.left(), h * 2),
+                  f"{percent}%", pad * 0.65, WHITE, "r")
 
     def _dots(self, p: QPainter, r: QRectF, n: int, cur: int) -> None:
         """每个半屏边上的小圆点：当前页亮，其余暗；横屏竖排，竖屏横排。"""

@@ -21,7 +21,7 @@ EN = {
     "重新获取二维码": "Get a new QR code", "登录失败": "Sign-in failed",
     # 待机屏
     "最高": "High", "最低": "Low", "室内": "Indoor", "室外": "Outdoor", "湿度": "Humidity",
-    "天气不可用": "Weather unavailable", "已关闭室外天气": "Outdoor weather is off",
+    "天气不可用": "Weather unavailable", "亮度不可调": "Brightness unavailable", "已关闭室外天气": "Outdoor weather is off",
     "未找到室内传感器": "No indoor sensors found", "正在读取…": "Reading…", "正在获取天气…": "Getting weather…",
     # 设置
     "设置": "Settings", "待机屏幕": "Idle screen", "从不": "Never", "分钟": "min",

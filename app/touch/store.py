@@ -19,6 +19,7 @@ _DEFAULTS = {
     "idle_timeout": 0,        # 多少秒无操作后显示待机屏；0 = 从不
     "idle_dim": False,        # 待机时是否降低屏幕亮度（Windows 亮度控制，设备不支持则无效）
     "idle_dim_level": 10,     # 降到的亮度百分比
+    "bright_scale": 1.0,      # 亮度读数 / 设置值（本机实测校准，小米平板 2 约 0.32）
     "dim_restore": None,      # 调暗期间记下的原亮度；程序若在此期间崩溃，下次启动据此还原
     "outdoor_weather": True,  # 待机屏显示室外天气（联网；只发送取整后的坐标）
     "idle_left": 0, "idle_right": 0,  # 上次停留的左 / 右半屏页面

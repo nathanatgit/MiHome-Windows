@@ -9,7 +9,7 @@ service 为鸭子类型（MijiaService 或 FakeService）。
 
 import time
 
-from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
@@ -66,6 +66,9 @@ def _clear(lay) -> None:
 
 
 class TouchWindow(QMainWindow):
+
+    bright_read = Signal(int, object)   # 亮度线程读到的值（刚设过的值或 0, 读数）
+
     def __init__(self, service, state_refresh_ms: int = STATE_REFRESH_MS,
                  list_refresh_ms: int = LIST_REFRESH_MS, use_cache: bool = True):
         super().__init__()
@@ -196,6 +199,11 @@ class TouchWindow(QMainWindow):
         self.cover = IdleCover(self)
         self.cover.dismissed.connect(self._cover_dismiss)
         self.cover.pages_changed.connect(self._cover_pages)
+        self.cover.brightness_opened.connect(self._level_read)
+        self.cover.brightness_changed.connect(lambda v: self._bright().set(v))
+        self.cover.brightness_released.connect(self._level_learn)
+        self.cover.brightness_closed.connect(self._level_done)
+        self.bright_read.connect(self._on_bright_read)
         self._apply_theme()
         self._retranslate()
         self._set_chrome(False)
@@ -303,6 +311,28 @@ class TouchWindow(QMainWindow):
         self.cover.set_data(weather_note=tr("天气不可用"))   # 之前已有天气数据时仍显示旧的
 
     # ---------- 亮度 ----------
+
+    def _level_read(self, wanted: int = 0) -> None:
+        """后台读当前亮度；wanted 非 0 表示刚设过这个值，读数用来校准刻度。"""
+        self._bright().read(lambda r: self.bright_read.emit(wanted, r))
+
+    def _level_learn(self, level: int) -> None:
+        if level >= 20:                  # 值太小时读数取整误差大，不用来校准
+            self._level_read(level)
+
+    def _on_bright_read(self, wanted: int, reading) -> None:
+        # 读数和设置值不一定同刻度（见 brightness.py），按这台设备量出的比例换算
+        if not wanted:
+            scale = self.settings["bright_scale"]
+            self.cover.set_level(False if reading is None else max(1, min(100, round(reading / scale))))
+        elif reading:
+            same = abs(reading - wanted) <= max(2, wanted * 0.1)
+            self.settings["bright_scale"] = 1.0 if same else reading / wanted
+            store.save_settings(self.settings)
+
+    def _level_done(self) -> None:
+        if not (self.settings["idle_timeout"] and self.settings["idle_dim"]):
+            self._bright().release()     # 待机调暗用不到它时，不让 PowerShell 常驻
 
     def _bright(self) -> Brightness:
         if self._brightness is None:

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # MiHome-Windows: 米家设备的 Windows 桌面控制端
 # Copyright (C) 2026 MiHome-Windows contributors
-"""屏幕亮度控制（Windows WMI）：待机时调暗，唤醒时恢复。
+"""屏幕亮度控制（Windows WMI）：待机时调暗、唤醒时恢复，以及待机屏上的亮度滑块。
 
 PowerShell 冷启动在低配平板上要 3.5 秒，如果每次调亮度都启动一次，唤醒后屏幕会暗着等好几秒。
 所以后端启动一个**常驻**的 PowerShell 进程，只付一次启动代价，之后每次调整只需几十毫秒；
-它只在用户开启「待机降低亮度」时才会被启动。
+它只在开启「待机降低亮度」或点了待机屏的亮度图标时才启动；后一种情况用完即关。
 
 控制器在单独的后台线程里按顺序执行命令（调暗、恢复不会乱序，也不会卡住界面）。
 调暗前的亮度会通过 on_saved 回调交出去持久化：万一程序在调暗期间崩溃，下次启动能把亮度还原，
@@ -80,6 +80,8 @@ class Brightness:
         self._on_saved = on_saved   # 调暗前的亮度（None 表示已恢复）：交给调用方持久化
         self._q: queue.Queue = queue.Queue()
         self._saved: int | None = None
+        self._target = 0                    # 滑块最新的目标值
+        self._set_pending = False
         self.available: bool | None = None  # None = 还没探测完
         self._thread: threading.Thread | None = None
         self._done = threading.Event()
@@ -103,6 +105,25 @@ class Brightness:
         """恢复亮度；value 给定则恢复到该值（用于崩溃后启动时还原），否则恢复到调暗前记住的值。"""
         self._ensure_thread()
         self._q.put(("restore", value))
+
+    def read(self, callback) -> None:
+        """读当前亮度，结果（读数或 None）在后台线程里交给 callback。"""
+        self._ensure_thread()
+        self._q.put(("read", callback))
+
+    def set(self, level: int) -> None:
+        """用户手动设置亮度。拖动时会连续调用，排队中的设置合并成最新值；
+        手动设过之后就以它为准，唤醒时不再恢复调暗前的亮度。"""
+        self._ensure_thread()
+        self._target = level
+        if not self._set_pending:
+            self._set_pending = True
+            self._q.put(("set", None))
+
+    def release(self) -> None:
+        """关掉常驻进程省内存，下次用到时自动重新启动。"""
+        self._ensure_thread()
+        self._q.put(("release", None))
 
     def wait_idle(self, timeout: float = 5.0) -> bool:
         """等队列里已提交的命令都执行完（测试与退出时用）。"""
@@ -161,6 +182,17 @@ class Brightness:
                     self._saved = None
                     if self._on_saved:
                         self._on_saved(None)
+                elif cmd == "read":
+                    arg(self._backend.get())
+                elif cmd == "set":
+                    self._set_pending = False
+                    self._backend.set(self._target)
+                    if self._saved is not None:
+                        self._saved = None
+                        if self._on_saved:
+                            self._on_saved(None)
+                elif cmd == "release":
+                    self._backend.close()
                 elif cmd == "flush":
                     self._done.set()
                 elif cmd == "quit":

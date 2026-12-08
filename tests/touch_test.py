@@ -650,6 +650,64 @@ cv.setGeometry(0, 0, 1000, 500)
 cv.set_data(weather=None, indoor=Indoor())
 cv.right = 1
 check(cv.grab() is not None, "待机屏：无天气 / 无室内传感器时显示说明而不报错")
+
+
+def corner_pixels():
+    """右上角留白（半屏上方）里的像素颜色。"""
+    pm = cv.grab()
+    img, k = pm.toImage(), pm.devicePixelRatio()
+    top = int(cv._panes()[1].top() * k)
+    return [img.pixelColor(x, y) for x in range(img.width() * 3 // 4, img.width()) for y in range(top)]
+
+
+def has_green(pixels):
+    return any(c.green() > 150 and c.red() < 100 for c in pixels)
+
+
+def left_of_sun_blank():
+    pm = cv.grab()
+    img, k = pm.toImage(), pm.devicePixelRatio()
+    x1, top = int((cv.sun_center().x() - cv._pad()) * k), int(cv._panes()[1].top() * k)
+    return all(img.pixelColor(x, y).value() == 0 for x in range(img.width() * 3 // 4, x1) for y in range(top))
+
+
+cv.battery = lambda: None
+check(left_of_sun_blank(), "待机屏电量：没有电池时只剩亮度图标")
+cv.battery = lambda: (87, True)
+px = corner_pixels()
+check(any(c.value() > 200 for c in px) and has_green(px), "待机屏电量：右上角显示百分比，接电源时电池为绿色")
+cv.battery = lambda: (15, False)
+px = corner_pixels()
+check(any(c.red() > 200 and c.green() < 100 for c in px) and not has_green(px), "待机屏电量：低电量且未接电源时为红色")
+
+# 亮度滑块
+events = []
+cv.brightness_opened.connect(lambda: events.append("open"))
+cv.brightness_changed.connect(lambda v: events.append(v))
+cv.brightness_released.connect(lambda v: events.append(("released", v)))
+cv.brightness_closed.connect(lambda: events.append("closed"))
+n_dismissed = len(dismissed)
+sun = (cv.sun_center().x(), cv.sun_center().y())
+drag(sun, sun)
+check(cv.slider_open and events == ["open"] and len(dismissed) == n_dismissed, "亮度滑块：点太阳打开，不退出待机")
+cv.set_level(40)
+check(cv.level == 40 and cv.grab() is not None, "亮度滑块：回填当前亮度")
+t = cv._track()
+mid = (t.left() + t.width() * 0.7, t.center().y())
+drag(mid, mid)
+check(cv.level in (69, 70, 71) and events[1:] == [cv.level, ("released", cv.level)], f"亮度滑块：点按轨道设置亮度（{events}）")
+drag((t.left() - 5, mid[1]), (t.left() - 5, mid[1]))
+check(cv.level == 5, "亮度滑块：最低 5%，不会调到看不见")
+cv.set_level(90)
+check(cv.level == 5, "亮度滑块：迟到的读数不覆盖用户刚设的值")
+drag((100, 300), (100, 300))
+check(not cv.slider_open and events[-1] == "closed" and len(dismissed) == n_dismissed, "亮度滑块：点别处只收起滑块")
+drag((100, 300), (100, 300))
+check(len(dismissed) == n_dismissed + 1, "亮度滑块：收起后轻点照常退出待机")
+cv.open_slider()
+cv.set_level(False)
+drag(mid, mid)
+check(cv.level is False and cv.grab() is not None, "亮度滑块：设备不支持时显示说明，拖动无效")
 cv.stop()
 cv.deleteLater()
 
@@ -731,6 +789,37 @@ pump(lambda: False, 0.3)
 check(len(fetched) == n_fetch and w.cover.show_outdoor is False, "待机：关闭室外天气后不联网")
 w._cover_dismiss()
 w._brightness.wait_idle()
+
+# 待机屏亮度滑块 → 真实控制器（假后端，刻度同小米平板 2）
+bk_s = FakeBackend(100, scale=0.32)
+w._brightness = Brightness(bk_s, on_saved=w._dim_saved)
+w.settings["idle_dim"] = False
+w.settings["bright_scale"] = 0.32
+w.show_cover()
+w.cover.open_slider()
+check(pump(lambda: w.cover.level == 100), f"亮度滑块：按校准比例换算当前亮度（{w.cover.level}）")
+w.settings["bright_scale"] = 1.0
+w.cover.brightness_changed.emit(60)
+w.cover.brightness_released.emit(60)
+check(pump(lambda: abs(w.settings["bright_scale"] - 0.32) < 0.01) and bk_s.level == 60, "亮度滑块：设置亮度，并从读数校准刻度")
+w.cover.close_slider()
+w._brightness.wait_idle()
+check(bk_s.closed, "亮度滑块：没开待机调暗时，收起后关掉后端进程")
+w._cover_dismiss()
+w._brightness.wait_idle()
+check(bk_s.level == 60, "亮度滑块：退出待机后保留用户设的亮度")
+
+bk_s = FakeBackend(80)
+w._brightness = Brightness(bk_s, on_saved=w._dim_saved)
+w.settings["idle_dim"], w.settings["bright_scale"] = True, 1.0
+w.show_cover()
+w.cover.open_slider()
+w.cover.brightness_changed.emit(50)
+w.cover.close_slider()
+w._cover_dismiss()
+w._brightness.wait_idle()
+check(bk_s.level == 50 and not bk_s.closed and w.settings["dim_restore"] is None,
+      "亮度滑块：调暗期间手动设过，唤醒后以手动值为准；后端保持常驻")
 
 # ---- 位置来源 ----
 w._setting_changed("outdoor_weather", True)
